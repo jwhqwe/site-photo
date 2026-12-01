@@ -23,6 +23,7 @@ export class Camera {
     this.video.playsInline = true;
     await this.video.play().catch(() => {});
     await new Promise((res) => { if (this.video.videoWidth) res(); else { this.video.onloadedmetadata = res; setTimeout(res, 3000); } });
+    this.startedAt = Date.now();
   }
   stop() {
     if (this.stream) for (const t of this.stream.getTracks()) t.stop();
@@ -40,7 +41,7 @@ export class Camera {
     const tr = this.track;
     const caps = tr && tr.getCapabilities ? tr.getCapabilities() : null;
     if (caps && caps.zoom && caps.zoom.max >= z) {
-      try { await tr.applyConstraints({ advanced: [{ zoom: Math.max(caps.zoom.min || 1, z) }] }); return; } catch (e) { /* fall back to the middle */ }
+      try { await tr.applyConstraints({ advanced: [{ zoom: Math.max(caps.zoom.min || 1, z) }] }); this.startedAt = Date.now(); return; } catch (e) { /* fall back to the middle */ }
     }
     if (z > 1) { this.crop = z; this.video.style.transform = `scale(${z})`; }
   }
@@ -126,11 +127,35 @@ export class Camera {
     const blob = await this.ic.takePhoto();
     return blob && blob.size ? blob : null;
   }
+  // A camera just started (TBM 찍기, a lens change) needs a moment to find its brightness and colour: the first
+  // frames come dark or blue. Wait until it has run 1 s and the picture has stopped changing (2 s at most).
+  async settle() {
+    const v = this.video, since = Date.now() - (this.startedAt || 0);
+    if (since >= 1500) return;
+    await new Promise((r) => setTimeout(r, Math.max(0, 1000 - since)));
+    let last = frameStats(v);
+    while (Date.now() - (this.startedAt || 0) < 2000) {
+      await new Promise((r) => setTimeout(r, 120));
+      const now = frameStats(v);
+      if (!now || !last || (Math.abs(now.y - last.y) < 4 && Math.abs(now.b - last.b) < 4)) break;
+      last = now;
+    }
+  }
   // turn: degrees clockwise to stand a sideways photo up (from the motion sensor, see sensors.extraTurn)
   async capture(turn = 0) {
+    await this.settle();
+    const live = frameStats(this.video); // what the screen shows right now
+    this.lastCheck = null;
     try {
       let p = await this.takePhoto();
       if (p && !/jpe?g|hei[cf]/i.test(p.type || '')) p = await toJpeg(p); // keep photos as JPEG (date inside)
+      // The photo pipeline sometimes hands back a black or blue picture while the screen looks right (it sets its
+      // exposure again for the still). Then the frame on the screen is kept instead.
+      const got = p ? await blobStats(p) : null;
+      if (p && live && got && live.y > 25 && (got.y < live.y * 0.45 || got.b - got.r > live.b - live.r + 28)) {
+        this.lastCheck = { live, got, used: 'video' };
+        p = null;
+      }
       if (p && turn) p = await turnJpeg(p, turn, Date.now());
       if (p) {
         const t = await imageThumb(p);
@@ -143,6 +168,29 @@ export class Camera {
     c.width = c.height = 1;
     return { blob, thumb, w, h, mime: 'image/jpeg' };
   }
+}
+
+// mean brightness (y) and red / blue (r, b), 0–255, of a small copy of a picture
+function statsOf(src, w, h) {
+  if (!w || !h) return null;
+  const c = document.createElement('canvas'), k = 48 / Math.max(w, h);
+  c.width = Math.max(1, Math.round(w * k)); c.height = Math.max(1, Math.round(h * k));
+  const g = c.getContext('2d', { willReadFrequently: true });
+  try { g.drawImage(src, 0, 0, c.width, c.height); } catch (e) { return null; }
+  const d = g.getImageData(0, 0, c.width, c.height).data;
+  let r = 0, gg = 0, b = 0;
+  for (let i = 0; i < d.length; i += 4) { r += d[i]; gg += d[i + 1]; b += d[i + 2]; }
+  const n = d.length / 4;
+  r /= n; gg /= n; b /= n;
+  return { r, g: gg, b, y: 0.299 * r + 0.587 * gg + 0.114 * b };
+}
+const frameStats = (v) => statsOf(v, v.videoWidth, v.videoHeight);
+async function blobStats(blob) {
+  const url = URL.createObjectURL(blob);
+  try {
+    const img = await new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = url; });
+    return statsOf(img, img.naturalWidth, img.naturalHeight);
+  } catch (e) { return null; } finally { URL.revokeObjectURL(url); }
 }
 
 async function toJpeg(blob) {

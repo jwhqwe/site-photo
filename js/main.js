@@ -12,8 +12,8 @@ import { loadTodos, renderTodos, bindTodos, todosForBackup, restoreTodos, routin
 import { openDialog, confirmBox, alertBox, promptText, choose, offerFile, busy, pickFiles } from './ui.js';
 import { askAI, aiErrorText } from './ai.js';
 
-const APP_VERSION = '1.18.0';
-const APP_DATE = '2026-11-27';
+const APP_VERSION = '1.18.1';
+const APP_DATE = '2026-12-01';
 
 // Start screen: shows the running version (the one this code is) long enough to read, then fades out. A tap skips it.
 // The gauge fills 0 → 100 %: it follows the start-up steps, never runs ahead of them, and is paced so it reaches 100 %
@@ -654,6 +654,7 @@ async function onShutter() {
   const btn = $('#camShutter');
   btn.classList.add('working');
   try {
+    if (Date.now() - (cam.startedAt || 0) < 1000) toast('카메라가 밝기를 맞추는 중이에요', 1200);
     const r = await cam.capture(sensors.extraTurn());
     try { cam.video.animate([{ opacity: 0.25 }, { opacity: 1 }], { duration: 200 }); } catch (e) { /* no animation */ }
     await onCaptured({ ...r, kind: 'photo', lens: cam.lens });
@@ -3615,5 +3616,5 @@ async function boot() {
   if (repaired) repairNotice(repaired);
 }
 
-window.__app = { S, PV, db }; // for checking on a computer; nothing here leaves the phone
+window.__app = { S, PV, db, cam }; // for checking on a computer; nothing here leaves the phone
 boot().catch((e) => { hideSplash(true); alertBox('앱을 여는 중 문제가 생겼어요', (e && e.message) || String(e)); });
