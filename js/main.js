@@ -12,7 +12,7 @@ import { loadTodos, renderTodos, bindTodos, todosForBackup, restoreTodos, routin
 import { openDialog, confirmBox, alertBox, promptText, choose, offerFile, busy, pickFiles } from './ui.js';
 import { askAI, aiErrorText } from './ai.js';
 
-const APP_VERSION = '1.18.1';
+const APP_VERSION = '1.18.2';
 const APP_DATE = '2026-12-01';
 
 // Start screen: shows the running version (the one this code is) long enough to read, then fades out. A tap skips it.
@@ -691,7 +691,7 @@ function newRecord(media, ts, extra = {}) {
   return {
     id: uid('p'), kind: media.kind, mime: media.mime, ts, day: dayOf(ts),
     floor: S.settings.capFloor, pin: null, members: [], room: null, grid: '', noMember: false, fan: null,
-    heading: null, pitch: null, lens: media.lens || '1x',
+    heading: null, pitch: null, lens: media.lens || '1x', ...(media.src ? { src: media.src } : {}),
     tbm: false, issue: null, fixOf: null, memo: '', w: media.w || 0, h: media.h || 0, size: media.blob.size || 0, draft: false,
     ...extra,
   };

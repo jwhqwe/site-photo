@@ -141,8 +141,20 @@ export class Camera {
       last = now;
     }
   }
-  // turn: degrees clockwise to stand a sideways photo up (from the motion sensor, see sensors.extraTurn)
+  // turn: degrees clockwise to stand a sideways photo up (from the motion sensor, see sensors.extraTurn).
+  // A picture that comes out all black (the camera stalled, or the phone ran short of picture memory) is never kept:
+  // it is taken again, twice at most, then the shutter says so.
   async capture(turn = 0) {
+    for (let k = 0; k < 3; k++) {
+      const r = await this.captureOnce(turn);
+      const st = r.stats || (r.blob ? await blobStats(r.blob) : null);
+      if (!st || st.y > 2.5 || (frameStats(this.video) || { y: 0 }).y <= 2.5) { delete r.stats; return r; }
+      this.lastCheck = { ...(this.lastCheck || {}), black: k + 1 };
+      await new Promise((res) => setTimeout(res, 250));
+    }
+    throw new Error('사진이 까맣게 찍혀서 저장하지 않았어요. 다시 찍어 주세요');
+  }
+  async captureOnce(turn = 0) {
     await this.settle();
     const live = frameStats(this.video); // what the screen shows right now
     this.lastCheck = null;
@@ -159,14 +171,15 @@ export class Camera {
       if (p && turn) p = await turnJpeg(p, turn, Date.now());
       if (p) {
         const t = await imageThumb(p);
-        if (t.w) return { blob: p, thumb: t.thumb, w: t.w, h: t.h, mime: p.type || 'image/jpeg' };
+        if (t.w) return { blob: p, thumb: t.thumb, w: t.w, h: t.h, mime: p.type || 'image/jpeg', src: 'photo', stats: got };
       }
     } catch (e) { /* the video frame then */ }
     const c = this.captureCanvas(turn), w = c.width, h = c.height;
+    const stats = statsOf(c, w, h);
     const blob = await canvasBlob(c, 'image/jpeg', 0.92);
     const thumb = await thumbFrom(c, w, h);
     c.width = c.height = 1;
-    return { blob, thumb, w, h, mime: 'image/jpeg' };
+    return { blob, thumb, w, h, mime: 'image/jpeg', src: 'video', stats };
   }
 }
 
