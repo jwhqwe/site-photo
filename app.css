@@ -111,7 +111,7 @@ h2 { font-size: 24px; font-weight: 800; letter-spacing: -0.02em; margin: 0; }
 .lg::before { content: ""; display: inline-block; width: 9px; height: 9px; margin-right: 5px; vertical-align: 0; }
 .lg.photo::before { background: var(--blue); }
 .lg.open::before { background: var(--danger); }
-.lg.pin::before { background: #fff; border-radius: 50%; box-shadow: inset 0 0 0 1.5px var(--ink); }
+.lg.pin::before { background: var(--blue); border-radius: 50%; box-shadow: inset 0 0 0 2px #fff, 0 0 0 1.5px var(--ink); }
 .lg-toggle { margin-left: auto; display: inline-flex; align-items: center; gap: 4px; }
 .bottom-sheet { position: absolute; left: 0; right: 0; bottom: 0; background: var(--panel); border-top: 2px solid var(--line); box-shadow: 0 -6px 18px rgba(0,0,0,.08); padding: 10px 16px 14px; z-index: 5; }
 .bs-head { display: flex; align-items: center; gap: 8px; font-weight: 800; font-size: 16px; }
@@ -281,8 +281,9 @@ h2 { font-size: 24px; font-weight: 800; letter-spacing: -0.02em; margin: 0; }
 .plan-ov .pin { fill: var(--pin); stroke: #fff; }
 .plan-ov .pin.ghost { fill: rgba(17,17,17,.4); }
 .plan-ov .pin.moving { fill: var(--accent); stroke: var(--ink); }
-.plan-ov .pin-dot { fill: #fff; stroke: var(--ink); }
+.plan-ov .pin-dot { fill: var(--blue); stroke: #fff; }
 .plan-ov .pin-open { fill: var(--danger); stroke: #fff; }
+.plan-ov .pin-edge { fill: none; stroke: var(--ink); }
 .plan-ov .slab-mk { fill: rgba(245,196,0,.9); stroke: var(--ink); }
 .plan-ov .slab-mk.ghost { fill: rgba(245,196,0,.4); }
 .plan-ov .tap-ring { fill: rgba(46,107,230,.08); stroke: var(--blue); }
