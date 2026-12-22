@@ -103,22 +103,14 @@
       </div>
     </section>
 
-    <!-- 할 일 -->
-    <section id="scr-todo" class="screen" data-tab="todo">
-      <header class="bar">
-        <button id="tPrev" class="icon-btn" aria-label="이전 날">‹</button>
-        <button id="tTitle" class="bar-title"></button>
-        <button id="tNext" class="icon-btn" aria-label="다음 날">›</button>
-        <span class="spacer"></span>
-        <button id="tRoutine" class="icon-btn t-sort t-rt" aria-label="루틴">↻</button>
-        <button id="tSort" class="icon-btn t-sort" aria-label="순서 정리: 할 일을 위로, 끝낸 일을 아래로" hidden>⇅</button>
-        <span id="tCount" class="t-count"></span>
-      </header>
+    <!-- 도면함 -->
+    <section id="scr-box" class="screen" data-tab="box">
+      <header class="bar"><h2>도면함</h2><span class="spacer"></span><button id="bAdd" class="btn primary">넣기</button></header>
       <div class="scroll">
-        <form id="tAdd" class="todo-add"><input id="tInput" placeholder="할 일 추가" enterkeyhint="done" autocomplete="off" aria-label="할 일 추가"><button class="btn primary" type="submit">추가</button></form>
-        <div id="tCarry" class="banner" hidden></div>
-        <div id="tList" class="todo-list"></div>
-        <p id="tEmpty" class="empty" hidden>이날 할 일이 없어요.</p>
+        <input id="bFind" class="b-find" type="search" placeholder="이름으로 찾기" aria-label="도면 이름으로 찾기" autocomplete="off" enterkeyhint="search">
+        <p id="bInfo" class="b-info"></p>
+        <div id="bList" class="list"></div>
+        <p id="bEmpty" class="empty" hidden>넣은 도면이 없어요.<br>넣기를 눌러 PDF 도면을 고르세요.</p>
       </div>
     </section>
 
@@ -146,7 +138,7 @@
     <button data-tab="camera">촬영</button>
     <button data-tab="plan">도면</button>
     <button data-tab="days">날짜</button>
-    <button data-tab="todo">할 일<b id="todoBadge" hidden></b></button>
+    <button data-tab="box">도면함</button>
     <button data-tab="issues">이슈<b id="issueBadge" hidden></b></button>
     <button data-tab="more">더보기</button>
   </nav>
@@ -189,6 +181,22 @@
     <div id="vInfo" class="v-info"></div>
     <div id="vActions" class="v-actions"></div>
     <div id="vPlan" class="plan-host v-plan"></div>
+  </div>
+</div>
+
+<!-- 도면함: 도면 보기 -->
+<div id="sheetView" class="overlay sv" hidden>
+  <div class="sv-top">
+    <button id="svClose" class="icon-btn" aria-label="닫기">✕</button>
+    <div id="svTitle" class="sv-title"></div>
+  </div>
+  <div id="svStage" class="sv-stage"><div id="svWorld" class="sv-world"><canvas id="svBase"></canvas></div><canvas id="svHi" class="sv-hi"></canvas><div id="svMsg" class="sv-msg" hidden></div></div>
+  <div class="sv-bottom">
+    <button id="svPrev" class="icon-btn" aria-label="이전 장">‹</button>
+    <span id="svPage" class="sv-page"></span>
+    <button id="svNext" class="icon-btn" aria-label="다음 장">›</button>
+    <span class="spacer"></span>
+    <button id="svFit" class="btn small">전체 보기</button>
   </div>
 </div>
 

@@ -8,11 +8,11 @@ import { PlanView, svg, ptsAttr, centroid, polyDist } from './plan.js';
 import { Camera, nativeCapture, sensors, headingToPlan, calibFor, bearingOf, FAN_HALF } from './camera.js';
 import { openScan, canvasFromBlob, findPaper } from './scan.js';
 import { ledgerXlsx, ledgerPdf, ledgerSlots } from './ledger.js';
-import { loadTodos, renderTodos, bindTodos, todosForBackup, restoreTodos, routinesForBackup, restoreRoutines, updateTodoBadge, showTodoToday } from './todo.js';
+import { renderSheets, bindSheets } from './sheets.js';
 import { openDialog, confirmBox, alertBox, promptText, choose, offerFile, busy, pickFiles } from './ui.js';
 import { askAI, aiErrorText } from './ai.js';
 
-const APP_VERSION = '1.18.4';
+const APP_VERSION = '1.19.0';
 const APP_DATE = '2026-12-22';
 
 // Start screen: shows the running version (the one this code is) long enough to read, then fades out. A tap skips it.
@@ -2754,7 +2754,7 @@ async function makeBackup(send = false) {
     const entries = [];
     const meta = {
       format: 'fieldphoto-backup', version: 1, app: APP_VERSION, created: new Date().toISOString(),
-      pkg: S.pkg, settings: { ...S.settings, aiKey: undefined }, items, inPhotos: [...S.shared], toPC: [...(S.pc || [])], registers: await db.all('registers'), regItems: await db.all('regItems'), todos: todosForBackup(), routines: routinesForBackup(),
+      pkg: S.pkg, settings: { ...S.settings, aiKey: undefined }, items, inPhotos: [...S.shared], toPC: [...(S.pc || [])], registers: await db.all('registers'), regItems: await db.all('regItems'),
     };
     entries.push({ name: 'backup.json', text: JSON.stringify(meta) });
     markZip(meta);
@@ -2964,8 +2964,6 @@ async function restoreFrom(file, { many = false } = {}) {
     if (meta.kind !== 'originals') S.settings.lastBackup = Math.max(S.settings.lastBackup || 0, Date.parse(meta.created) || 0);
     if (Array.isArray(meta.inPhotos)) { for (const id of meta.inPhotos) S.shared.add(id); db.kvSet('inPhotos', [...S.shared]).catch(() => {}); }
     if (Array.isArray(meta.toPC)) { for (const id of meta.toPC) S.pc.add(id); db.kvSet('toPC', [...S.pc]).catch(() => {}); }
-    if (Array.isArray(meta.todos)) await restoreTodos(meta.todos);
-    if (Array.isArray(meta.routines)) await restoreRoutines(meta.routines);
     saveSettings();
     setItems(await db.all('items'));
   } catch (e) {
@@ -3375,7 +3373,7 @@ function showTab(t) {
   else if (t === 'plan') renderPlanTab();
   else if (t === 'days') renderDays();
   else if (t === 'issues') renderIssues();
-  else if (t === 'todo') { if (prev !== 'todo') showTodoToday(); renderTodos(); }
+  else if (t === 'box') renderSheets();
   else if (t === 'more') renderMore();
 }
 // on the camera screen a message shows over the lens keys: not over the picture being framed, not over the shutter
@@ -3510,7 +3508,7 @@ function bindUI() {
   sensors.onturn = renderCamTurn;
   window.addEventListener('resize', placeToast);
   bindViewerGestures();
-  bindTodos();
+  bindSheets();
 }
 
 function showWelcome() {
@@ -3591,7 +3589,6 @@ async function boot() {
   splashProgress(15);
   S.settings = { ...S.settings, ...((await db.kvGet('settings', {})) || {}) };
   S.lastSetup = await db.kvGet('lastSetup', null);
-  await loadTodos().catch(() => {});
   S.shared = new Set((await db.kvGet('inPhotos', [])) || []);
   S.pc = new Set((await db.kvGet('toPC', [])) || []);
   splashProgress(35);

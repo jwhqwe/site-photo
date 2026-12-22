@@ -42,7 +42,7 @@ export function centroid(pts) {
 }
 
 let pdfLibPromise = null;
-function loadPdfLib() {
+export function loadPdfLib() {
   if (window.pdfjsLib) return Promise.resolve(window.pdfjsLib);
   if (pdfLibPromise) return pdfLibPromise;
   const add = (src) => new Promise((res, rej) => { const s = el('script', { src }); s.onload = res; s.onerror = rej; document.head.append(s); });

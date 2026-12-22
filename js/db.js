@@ -1,6 +1,6 @@
 // IndexedDB storage. Everything (drawings, photos, records) stays on this phone.
 const NAME = 'fieldphoto';
-const VERSION = 1;
+const VERSION = 2;
 let dbp = null;
 
 export function openDB() {
@@ -24,8 +24,11 @@ export function openDB() {
         const s = db.createObjectStore('regItems', { keyPath: 'id' });
         s.createIndex('reg', 'reg');
       }
+      // 도면함: what each drawing is (sheets) apart from the file itself (sheetFiles), so the list stays light
+      if (!db.objectStoreNames.contains('sheets')) db.createObjectStore('sheets', { keyPath: 'id' });
+      if (!db.objectStoreNames.contains('sheetFiles')) db.createObjectStore('sheetFiles', { keyPath: 'id' });
     };
-    req.onsuccess = () => resolve(req.result);
+    req.onsuccess = () => { const db = req.result; db.onversionchange = () => db.close(); resolve(db); };
     req.onerror = () => reject(req.error);
   });
   return dbp;
