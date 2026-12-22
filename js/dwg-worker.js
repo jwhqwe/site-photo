@@ -380,7 +380,11 @@ function flatten(db) {
   let sheets = [];
   if (cand.length) {
     const maxW = Math.max(...cand.map((r) => r[2] - r[0]));
-    const big = cand.filter((r) => r[2] - r[0] > maxW * 0.95);
+    const top = cand.find((r) => r[2] - r[0] === maxW);
+    const asp = (r) => (r[2] - r[0]) / (r[3] - r[1]);
+    // sheets of another paper size drawn with the same frame (A1 key plan, A3 details): same layer and shape
+    const big = cand.filter((r) => r[2] - r[0] > maxW * 0.95 ||
+      (named && r[4] === top[4] && r[2] - r[0] > maxW * 0.3 && Math.abs(asp(r) / asp(top) - 1) < 0.03));
     const seen = new Set();
     for (const r of big) {
       const k = r.slice(0, 4).map((v) => Math.round(v / (maxW * 0.01))).join(',');
@@ -422,7 +426,7 @@ function flatten(db) {
   for (const t of texts) { t.x -= ox; t.y -= oy; }
   for (const c of clips) for (let i = 0; i < c.p.length; i += 2) { c.p[i] -= ox; c.p[i + 1] -= oy; }
   return {
-    v: 1, org: [ox, oy], sc, ss, sclip, fc, fs, fr, fclip, fcol, texts, clips,
+    v: 2, org: [ox, oy], sc, ss, sclip, fc, fs, fr, fclip, fcol, texts, clips,
     sheets: sheets.map((r) => [r[0] - ox, r[1] - oy, r[2] - ox, r[3] - oy]), labels,
   };
 }

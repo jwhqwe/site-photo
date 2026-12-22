@@ -147,7 +147,7 @@ async function openSheet(id, atPage = 0, atView = null) {
   try {
     let src;
     if (kindOf(m) === 'dwg') {
-      let data = f.cache && f.cache.v === 1 ? f.cache : null;
+      let data = f.cache && f.cache.v === 2 ? f.cache : null; // v2: smaller sheets found, clipped parts skipped
       if (!data) {
         const first = '\n처음 한 번만 시간이 걸려요. 다음부터는 바로 열려요.';
         setMsg('DWG 여는 중…' + first);
