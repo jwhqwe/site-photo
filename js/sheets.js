@@ -1,16 +1,19 @@
-// 도면함: PDF drawings put on the phone from the Files app, listed by name and opened full screen.
+// 도면함: PDF and DWG drawings put on the phone from the Files app, listed by name and opened full screen.
 // Files stay in IndexedDB on this phone (never sent anywhere, not in the backup file because of their size).
-// The page is drawn once to fit the screen; when zoomed in, the part on screen is drawn again sharp from the PDF.
+// The page is drawn once to fit the screen; when zoomed in, the part on screen is drawn again sharp.
+// A DWG is read on the phone the first time it is opened (js/dwg-worker.js) and what came out is kept with the file.
 import { $, el, uid, toast, fmtBytes, ownCopy, headOf } from './util.js';
 import { confirmBox, alertBox, busy, pickFiles } from './ui.js';
 import { loadPdfLib } from './plan.js';
+import { readDwg, dwgSource, isDwgHead } from './dwg.js';
 import * as db from './db.js';
 
 const B = { list: [], find: '' };
-const V = { doc: null, meta: null, page: null, num: 1, w: 0, h: 0, s: 1, tx: 0, ty: 0, fit: 1, gen: 0, base: null, hi: null, timer: 0, hiView: null };
+const V = { src: null, meta: null, page: null, num: 1, w: 0, h: 0, s: 1, tx: 0, ty: 0, fit: 1, gen: 0, base: null, hi: null, timer: 0, hiView: null };
 
 const cmpName = (a, b) => a.name.localeCompare(b.name, 'ko', { numeric: true });
-const shortName = (n) => n.replace(/\.pdf$/i, '');
+const shortName = (n) => n.replace(/\.(pdf|dwg)$/i, '');
+const kindOf = (m) => m.kind || 'pdf';
 const dateText = (ts) => { const d = new Date(ts); return `${d.getMonth() + 1}/${d.getDate()}`; };
 
 async function load() { B.list = (await db.all('sheets')).sort(cmpName); }
@@ -26,7 +29,7 @@ export async function renderSheets() {
   list.replaceChildren(...rows.map((m) => el('div', { class: 'b-row' },
     el('button', { class: 'b-open', onclick: () => openSheet(m.id) },
       el('b', {}, shortName(m.name)),
-      el('small', {}, [`${m.pages || '?'}장`, fmtBytes(m.size || 0), `${dateText(m.added)} 넣음`].join(' · '))),
+      el('small', {}, [kindOf(m).toUpperCase(), m.pages ? `${m.pages}장` : '장 수는 처음 열 때', fmtBytes(m.size || 0), `${dateText(m.added)} 넣음`].join(' · '))),
     el('button', { class: 'icon-btn', 'aria-label': `${shortName(m.name)} 지우기`, onclick: () => removeSheet(m) }, '✕'))));
   if (q && !rows.length) list.append(el('p', { class: 'empty' }, '이름에 그 글자가 든 도면이 없어요.'));
 }
@@ -39,27 +42,33 @@ async function pageCount(blob) {
   return n;
 }
 
+const DWG_LIB = ['vendor/libredwg-web-0.9.10/dist/libredwg-web.js', 'vendor/libredwg-web-0.9.10/wasm/libredwg-web.js', 'vendor/libredwg-web-0.9.10/wasm/libredwg-web.wasm'];
+// the DWG reader is big (8MB): it is fetched once, kept for use without internet, when the first DWG goes in
+function fetchDwgLib() { if (navigator.onLine !== false) for (const u of DWG_LIB) fetch(u).catch(() => {}); }
+
 async function addSheets() {
-  const files = await pickFiles({ accept: '.pdf,application/pdf', multiple: true });
+  const files = await pickFiles({ multiple: true }); // no type filter: the iPhone would grey out .dwg
   if (!files.length) return;
   const b = busy('도면 넣는 중…');
-  let added = 0, replaced = 0;
+  let added = 0, replaced = 0, dwg = 0;
   const skipped = [];
   try {
     for (let i = 0; i < files.length; i++) {
       const f = files[i];
       b.set(`도면 넣는 중… ${i + 1}/${files.length}`);
-      const head = await headOf(f, 5);
-      const isPdf = head.length >= 5 && String.fromCharCode(...head) === '%PDF-';
-      if (!isPdf) { skipped.push(f.name); continue; }
-      const blob = await ownCopy(f, 'application/pdf');
+      const head = await headOf(f, 6);
+      const isPdf = head.length >= 5 && String.fromCharCode(...head.slice(0, 5)) === '%PDF-';
+      const isDwg = !isPdf && isDwgHead(head);
+      if (!isPdf && !isDwg) { skipped.push(f.name); continue; }
+      const blob = await ownCopy(f, isPdf ? 'application/pdf' : 'application/acad');
       let pages = 0;
-      try { pages = await pageCount(blob); } catch (e) { skipped.push(f.name); continue; }
+      if (isPdf) { try { pages = await pageCount(blob); } catch (e) { skipped.push(f.name); continue; } }
       const old = B.list.find((m) => m.name === f.name);
       const id = old ? old.id : uid('s');
       await db.put('sheetFiles', { id, blob });
-      await db.put('sheets', { id, name: f.name, size: blob.size, pages, added: Date.now(), lastPage: 1 });
+      await db.put('sheets', { id, name: f.name, kind: isPdf ? 'pdf' : 'dwg', size: blob.size, pages, added: Date.now(), lastPage: 1 });
       if (old) replaced++; else added++;
+      if (isDwg) dwg++;
       await load();
     }
   } catch (e) {
@@ -70,12 +79,11 @@ async function addSheets() {
     return;
   }
   b.done();
+  if (dwg) fetchDwgLib();
   renderSheets();
   const msg = [added && `${added}개 넣음`, replaced && `같은 이름 ${replaced}개 새로 바꿈`].filter(Boolean).join(' · ');
-  if (skipped.length) {
-    const dwg = skipped.some((n) => /\.dwg$/i.test(n));
-    await alertBox(msg || '넣은 도면이 없어요', `PDF가 아니라서 빼놓은 파일: ${skipped.join(', ')}${dwg ? '\n\nDWG는 아직 못 열어요. PDF로 바꾼 파일을 넣어 주세요.' : ''}`);
-  } else if (msg) toast(msg);
+  if (skipped.length) await alertBox(msg || '넣은 도면이 없어요', `PDF나 DWG가 아니라서 빼놓은 파일: ${skipped.join(', ')}`);
+  else if (msg) toast(dwg ? `${msg} · DWG는 처음 열 때 정리하느라 시간이 좀 걸려요` : msg, dwg ? 3200 : 1800);
 }
 
 async function removeSheet(m) {
@@ -90,6 +98,21 @@ async function removeSheet(m) {
 const stage = () => $('#svStage');
 const DPR = () => Math.min(3, window.devicePixelRatio || 1);
 
+// a PDF behind the same small interface as a DWG: pages, open(n) -> size, render(ctx, scale, tx, ty)
+function pdfSource(doc) {
+  let page = null;
+  return {
+    kind: 'pdf',
+    pages: doc.numPages,
+    async open(n) { page = await doc.getPage(n); const vp = page.getViewport({ scale: 1 }); return { w: vp.width, h: vp.height }; },
+    render(ctx, k, tx = 0, ty = 0) {
+      const task = page.render({ canvasContext: ctx, viewport: page.getViewport({ scale: k }), transform: [1, 0, 0, 1, tx, ty] });
+      return { promise: task.promise, cancel: () => task.cancel() };
+    },
+    destroy() { doc.destroy(); },
+  };
+}
+
 async function openSheet(id) {
   const m = await db.get('sheets', id);
   const f = await db.get('sheetFiles', id);
@@ -102,14 +125,31 @@ async function openSheet(id) {
   $('#svPage').textContent = '';
   setMsg('도면 여는 중…');
   try {
-    const lib = await loadPdfLib();
-    const doc = await lib.getDocument({ data: new Uint8Array(await f.blob.arrayBuffer()) }).promise;
-    if (gen !== V.gen) { doc.destroy(); return; }
-    V.doc = doc;
-    await showPage(Math.min(Math.max(1, m.lastPage || 1), doc.numPages));
-    db.put('sheets', { ...m, opened: Date.now() }).catch(() => {});
+    let src;
+    if (kindOf(m) === 'dwg') {
+      let data = f.cache && f.cache.v === 1 ? f.cache : null;
+      if (!data) {
+        const first = '\n처음 한 번만 시간이 걸려요. 다음부터는 바로 열려요.';
+        setMsg('DWG 여는 중…' + first);
+        data = await readDwg(f.blob, (t) => { if (gen === V.gen) setMsg(`${t}…${first}`); });
+        if (gen !== V.gen) return;
+        try { await db.put('sheetFiles', { id: f.id, blob: f.blob, cache: data }); } catch (e) { /* no room to keep it: read again next time */ }
+        V.meta = { ...V.meta, pages: data.sheets.length };
+        db.put('sheets', V.meta).catch(() => {});
+      }
+      src = dwgSource(data);
+    } else {
+      const lib = await loadPdfLib();
+      const doc = await lib.getDocument({ data: new Uint8Array(await f.blob.arrayBuffer()) }).promise;
+      if (gen !== V.gen) { doc.destroy(); return; }
+      src = pdfSource(doc);
+    }
+    V.src = src;
+    await showPage(Math.min(Math.max(1, m.lastPage || 1), src.pages));
+    db.put('sheets', { ...V.meta, opened: Date.now() }).catch(() => {});
   } catch (e) {
-    if (gen === V.gen) setMsg('이 도면을 열지 못했어요.\n파일이 PDF가 맞는지 확인해 주세요.');
+    if (gen !== V.gen) return;
+    setMsg(kindOf(m) === 'dwg' ? `이 DWG를 열지 못했어요.\n${(e && e.message) || ''}\n처음 열 때는 인터넷이 필요해요(읽는 프로그램 8MB).` : '이 도면을 열지 못했어요.\n파일이 PDF가 맞는지 확인해 주세요.');
   }
 }
 
@@ -120,7 +160,7 @@ function closeViewer() {
   clearTimeout(V.timer);
   if (V.hi) { try { V.hi.cancel(); } catch (e) { /* ignore */ } V.hi = null; }
   if (V.base) { try { V.base.cancel(); } catch (e) { /* ignore */ } V.base = null; }
-  if (V.doc) { V.doc.destroy(); V.doc = null; }
+  if (V.src) { V.src.destroy(); V.src = null; }
   V.page = null;
   for (const c of [$('#svBase'), $('#svHi')]) { c.width = 0; c.height = 0; } // let iOS have the memory back
   $('#svHi').hidden = true;
@@ -130,14 +170,14 @@ function closeViewer() {
 async function showPage(n) {
   const gen = V.gen;
   V.num = n;
-  $('#svPage').textContent = `${n} / ${V.doc.numPages}`;
+  const lab = V.src.label ? V.src.label(n) : '';
+  $('#svPage').textContent = `${n} / ${V.src.pages}${lab ? ' ' + lab : ''}`;
   $('#svPrev').disabled = n <= 1;
-  $('#svNext').disabled = n >= V.doc.numPages;
-  const page = await V.doc.getPage(n);
+  $('#svNext').disabled = n >= V.src.pages;
+  const size = await V.src.open(n);
   if (gen !== V.gen) return;
-  V.page = page;
-  const vp = page.getViewport({ scale: 1 });
-  V.w = vp.width; V.h = vp.height;
+  V.page = size;
+  V.w = size.w; V.h = size.h;
   $('#svHi').hidden = true;
   fit();
   await drawBase();
@@ -155,7 +195,7 @@ async function drawBase() {
   const ctx = c.getContext('2d');
   ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, c.width, c.height);
   if (V.base) { try { V.base.cancel(); } catch (e) { /* ignore */ } }
-  V.base = V.page.render({ canvasContext: ctx, viewport: V.page.getViewport({ scale: k }) });
+  V.base = V.src.render(ctx, k);
   try { await V.base.promise; } catch (e) { /* cancelled */ }
   if (gen === V.gen) V.base = null;
   V.baseK = k;
@@ -208,7 +248,7 @@ async function drawHi() {
   const ctx = off.getContext('2d');
   ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, off.width, off.height);
   if (V.hi) { try { V.hi.cancel(); } catch (e) { /* ignore */ } }
-  const task = V.page.render({ canvasContext: ctx, viewport: V.page.getViewport({ scale: view.s * d }), transform: [1, 0, 0, 1, view.tx * d, view.ty * d] });
+  const task = V.src.render(ctx, view.s * d, view.tx * d, view.ty * d);
   V.hi = task;
   try { await task.promise; } catch (e) { return; }
   if (gen !== V.gen || V.hi !== task) return;
@@ -281,8 +321,8 @@ export function bindSheets() {
   $('#bAdd').onclick = addSheets;
   $('#bFind').oninput = (e) => { B.find = e.target.value; renderSheets(); };
   $('#svClose').onclick = closeViewer;
-  $('#svPrev').onclick = () => { if (V.doc && V.num > 1) showPage(V.num - 1); };
-  $('#svNext').onclick = () => { if (V.doc && V.num < V.doc.numPages) showPage(V.num + 1); };
+  $('#svPrev').onclick = () => { if (V.src && V.num > 1) showPage(V.num - 1); };
+  $('#svNext').onclick = () => { if (V.src && V.num < V.src.pages) showPage(V.num + 1); };
   $('#svFit').onclick = () => { if (V.page) fit(); };
   bindGestures();
 }
