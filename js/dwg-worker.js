@@ -390,8 +390,16 @@ function flatten(db) {
       const k = r.slice(0, 4).map((v) => Math.round(v / (maxW * 0.01))).join(',');
       if (!seen.has(k)) { seen.add(k); sheets.push(r.slice(0, 4)); }
     }
-    // a frame must be a fair part of the drawing (not a legend box that happens to be the biggest rectangle)
-    if (maxW < (ext[2] - ext[0]) * (named ? 0.01 : 0.04)) sheets = [];
+    // the frames must hold a fair share of what is drawn (not a legend box that happens to be the biggest rectangle,
+    // whatever stray far-off lines make the drawing's overall size)
+    let inside = 0, all = 0;
+    for (let i = 0; i < SS.length; i += 3) {
+      if (strokeClip[i]) continue;
+      const x = SX[2 * SS[i]], y = SX[2 * SS[i] + 1];
+      all++;
+      if (sheets.some((r) => x >= r[0] && x <= r[2] && y >= r[1] && y <= r[3])) inside++;
+    }
+    if (!all || inside / all < (named ? 0.03 : 0.5)) sheets = [];
   }
   if (!sheets.length) sheets = [ext];
   const H = Math.max(...sheets.map((r) => r[3] - r[1]));
@@ -426,7 +434,7 @@ function flatten(db) {
   for (const t of texts) { t.x -= ox; t.y -= oy; }
   for (const c of clips) for (let i = 0; i < c.p.length; i += 2) { c.p[i] -= ox; c.p[i + 1] -= oy; }
   return {
-    v: 2, org: [ox, oy], sc, ss, sclip, fc, fs, fr, fclip, fcol, texts, clips,
+    v: 3, org: [ox, oy], sc, ss, sclip, fc, fs, fr, fclip, fcol, texts, clips,
     sheets: sheets.map((r) => [r[0] - ox, r[1] - oy, r[2] - ox, r[3] - oy]), labels,
   };
 }
