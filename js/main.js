@@ -12,8 +12,8 @@ import { renderSheets, bindSheets, sheetsState, openSheetAt } from './sheets.js'
 import { openDialog, confirmBox, alertBox, promptText, choose, offerFile, busy, pickFiles } from './ui.js';
 import { askAI, aiErrorText } from './ai.js';
 
-const APP_VERSION = '1.20.4';
-const APP_DATE = '2026-12-22';
+const APP_VERSION = '1.21.0';
+const APP_DATE = '2026-12-23';
 
 // Start screen: shows the running version (the one this code is) long enough to read, then fades out. A tap skips it.
 // The gauge fills 0 → 100 %: it follows the start-up steps, never runs ahead of them, and is paced so it reaches 100 %
@@ -2242,7 +2242,7 @@ function renderDays() {
   const due = backupDue(), bb = $('#backupBanner');
   if (due) {
     bb.replaceChildren(el('span', {}, due.never ? `아직 백업한 적이 없어요 (사진 ${due.newer}개).` : `마지막 백업이 ${due.days}일 전이에요 (새 사진 ${due.newer}개).`),
-      el('button', { class: 'btn small', onclick: makeBackup }, '백업'));
+      el('button', { class: 'btn small', onclick: () => makeBackup() }, '백업'));
     bb.hidden = false;
   } else bb.hidden = true;
 
@@ -2754,57 +2754,107 @@ async function exportRange() {
   if (r) exportItems(r);
 }
 
-// send = only what was taken or changed since the last send, without the drawings: for another device (iPad) by AirDrop
+// send = only what was taken or changed since the last send, without the drawings: for another device (iPad) by AirDrop.
+// A backup can hold only what is new since the last one (kept together with the earlier backup files; restoring them
+// all at once puts everything back), and a big one is cut into ZIPs of 1GB at most (the share sheet and ZIP itself
+// stop coping with several GB). Each part is a whole backup of its own photos.
+const PART_MAX = () => window.__partMax || 1e9; // (tests make parts smaller)
 async function makeBackup(send = false) {
-  const since = S.settings.lastSent || 0;
-  const items = send ? vis().filter((i) => (i.mt || i.ts) > since) : vis();
+  const all = vis();
+  const last = send ? S.settings.lastSent || 0 : S.settings.lastBackup || 0;
+  const newer = all.filter((i) => (i.mt || i.ts) > last);
+  let items = send ? newer : all, onlyNew = send;
+  const drawingsNew = !!(S.pkg && (S.pkg.importedAt || 0) > last);
   if (send && !items.length) { toast('지난번에 보낸 뒤로 새로 찍거나 고친 사진이 없어요', 2600); return; }
+  if (!send && last && newer.length < all.length) {
+    const d = new Date(last);
+    const pick = await choose('백업', [
+      { label: `새로 찍거나 고친 것만 (${newer.length}개)`, value: 'new', desc: `${d.getMonth() + 1}/${d.getDate()} 백업 뒤로 바뀐 것. 그때 백업 파일과 같이 보관하세요.` },
+      { label: `전체 (${all.length}개)`, value: 'all', desc: '사진이 많으면 오래 걸리고 파일이 커요.' },
+    ]);
+    if (!pick) return;
+    if (pick === 'new') {
+      if (!newer.length && !drawingsNew) { toast('지난 백업 뒤로 새로 찍거나 고친 사진이 없어요', 2600); return; }
+      items = newer; onlyNew = true;
+    }
+  }
+  const withDrawings = !send && S.pkg && (!onlyNew || drawingsNew);
   const b = busy(send ? '보낼 파일 만드는 중…' : '백업 파일 만드는 중…');
   try {
-    const entries = [];
-    const meta = {
-      format: 'fieldphoto-backup', version: 1, app: APP_VERSION, created: new Date().toISOString(),
-      pkg: S.pkg, settings: { ...S.settings, aiKey: undefined }, items, inPhotos: [...S.shared], toPC: [...(S.pc || [])], registers: await db.all('registers'), regItems: await db.all('regItems'),
-    };
-    entries.push({ name: 'backup.json', text: JSON.stringify(meta) });
-    markZip(meta);
+    // what goes in, and how big each photo is with its thumbnail
+    const units = [];
     let k = 0;
     for (const it of items) {
+      const es = [];
       const f = await db.get('files', it.id);
-      if (f) entries.push({ name: `media/${it.id}.${extOf(it)}`, blob: f.blob, date: new Date(it.ts) });
+      if (f) es.push({ name: `media/${it.id}.${extOf(it)}`, blob: f.blob, date: new Date(it.ts) });
       const t = await db.get('thumbs', it.id);
-      if (t) entries.push({ name: `thumbs/${it.id}.jpg`, blob: t.blob, date: new Date(it.ts) });
+      if (t) es.push({ name: `thumbs/${it.id}.jpg`, blob: t.blob, date: new Date(it.ts) });
+      units.push({ it, es, size: es.reduce((n, e) => n + e.blob.size, 0) });
       if (++k % 20 === 0) b.set(`백업 준비 중… ${k}/${items.length}`);
     }
-    if (S.pkg && !send) {
+    const drawings = [];
+    if (withDrawings) {
       const fls = [];
       for (const f of S.floors) {
         const r = await getFloor(f.key);
         if (!r) continue;
         const { imgBlob, roomsBlob, ...rest } = r;
         fls.push(rest);
-        entries.push({ name: `drawings/${r.key}.webp`, blob: imgBlob });
-        if (roomsBlob) entries.push({ name: `drawings/${r.key}_rooms.png`, blob: roomsBlob });
+        drawings.push({ name: `drawings/${r.key}.webp`, blob: imgBlob });
+        if (roomsBlob) drawings.push({ name: `drawings/${r.key}_rooms.png`, blob: roomsBlob });
       }
-      entries.push({ name: 'drawings/floors.json', text: JSON.stringify({ pkg: S.pkg, floors: fls }) });
+      drawings.push({ name: 'drawings/floors.json', text: JSON.stringify({ pkg: S.pkg, floors: fls }) });
       const pdf = await db.get('files', PDF_ID);
-      if (pdf) entries.push({ name: 'drawings/plan.pdf', blob: pdf.blob });
+      if (pdf) drawings.push({ name: 'drawings/plan.pdf', blob: pdf.blob });
     }
-    const zip = await makeZip(entries, (i, n) => b.set(`백업 묶는 중… ${i}/${n}`));
+    // cut into parts
+    const parts = [[]];
+    let size = drawings.reduce((n, e) => n + (e.blob ? e.blob.size : 0), 0);
+    for (const u of units) {
+      if (parts[parts.length - 1].length && size + u.size > PART_MAX()) { parts.push([]); size = 0; }
+      parts[parts.length - 1].push(u);
+      size += u.size;
+    }
+    // CRCs worked out before are kept (by file name and size), so the next backup does not read every file again
+    const crcs = (await db.kvGet('crcs')) || {};
+    const created = new Date().toISOString();
+    const regs = { registers: await db.all('registers'), regItems: await db.all('regItems') };
+    const day = yymmdd(today()), hm = timeOf(Date.now()).replace(':', '');
+    let shared = 0;
     b.done();
-    const hm = timeOf(Date.now()).replace(':', '');
-    const r = send
-      ? await offerFile(zip, `현장사진_보내기_${yymmdd(today())}_${hm}.zip`, '보낼 파일 준비 완료',
-        `새로 찍거나 고친 사진·영상 ${items.length}개 · ${fmtBytes(zip.size)}\n"파일에 저장" → iCloud Drive의 현장사진 폴더에 두세요. 아이패드 앱의 더보기 → '백업에서 복원'에서 그 폴더의 ZIP을 모두 고르면 새 것만 들어가요. 도면은 빠져 있어요(아이패드에 먼저 넣어 두세요).`)
-      : await offerFile(zip, `현장사진_백업_${yymmdd(today())}.zip`, '백업 파일 준비 완료',
-        `사진·영상 ${items.length}개 · ${fmtBytes(zip.size)}\n"파일에 저장"으로 폰이나 PC에 보관하세요.`);
-    if ((r === 'shared' || r === 'downloaded') && send) {
-      S.settings.lastSent = Date.now();
+    for (let pi = 0; pi < parts.length; pi++) {
+      const its = parts[pi].map((u) => u.it);
+      const meta = {
+        format: 'fieldphoto-backup', version: 1, app: APP_VERSION, created, part: parts.length > 1 ? pi + 1 : undefined, parts: parts.length > 1 ? parts.length : undefined,
+        kind: onlyNew && !send ? 'new' : undefined,
+        pkg: S.pkg, settings: { ...S.settings, aiKey: undefined }, items: its, inPhotos: [...S.shared], toPC: [...(S.pc || [])], ...(pi === 0 ? regs : { registers: [], regItems: [] }),
+      };
+      const entries = [{ name: 'backup.json', text: JSON.stringify(meta) }, ...parts[pi].flatMap((u) => u.es), ...(pi === 0 ? drawings : [])];
+      for (const e of entries) { const c = e.blob && crcs[e.name]; if (c && c[0] === e.blob.size) e.crc = c[1]; }
+      const tag = parts.length > 1 ? ` (${pi + 1}/${parts.length})` : '';
+      const bp = busy(`${send ? '보낼 파일' : '백업'} 묶는 중${tag}…`);
+      const zip = await makeZip(entries, (i, n, bd, bt) => bp.set(`${send ? '보낼 파일' : '백업'} 묶는 중${tag}… ${bt ? Math.floor((bd / bt) * 100) : 0}%`));
+      for (const e of entries) if (e.blob && e.crc != null) crcs[e.name] = [e.blob.size, e.crc];
+      db.kvSet('crcs', crcs).catch(() => {});
+      bp.done();
+      const sfx = parts.length > 1 ? `_${pi + 1}of${parts.length}` : '';
+      const r = send
+        ? await offerFile(zip, `현장사진_보내기_${day}_${hm}${sfx}.zip`, `보낼 파일 준비 완료${tag}`,
+          `새로 찍거나 고친 사진·영상 ${its.length}개 · ${fmtBytes(zip.size)}\n"파일에 저장" → iCloud Drive의 현장사진 폴더에 두세요. 아이패드 앱의 더보기 → '백업에서 복원'에서 그 폴더의 ZIP을 모두 고르면 새 것만 들어가요. 도면은 빠져 있어요(아이패드에 먼저 넣어 두세요).`)
+        : await offerFile(zip, `현장사진_백업_${day}${onlyNew ? '_추가' : ''}${sfx}.zip`, `백업 파일 준비 완료${tag}`,
+          `사진·영상 ${its.length}개 · ${fmtBytes(zip.size)}${pi === 0 && withDrawings ? ' · 도면 포함' : ''}\n"파일에 저장"으로 폰이나 PC에 보관하세요.` +
+          (onlyNew ? '\n지난 백업 이후 것만 들어 있어요. 예전 백업 파일과 같이 두세요(복원할 때 모두 고르면 돼요).' : '') +
+          (parts.length > 1 ? `\n백업이 커서 ${parts.length}개 파일로 나눴어요. 모두 저장해 주세요.` : ''));
+      if (r !== 'shared' && r !== 'downloaded') break;
+      shared++;
+    }
+    if (shared === parts.length) {
+      if (send) S.settings.lastSent = Date.now(); else S.settings.lastBackup = Date.now();
       saveSettings();
-    } else if (r === 'shared' || r === 'downloaded') {
-      S.settings.lastBackup = Date.now();
-      saveSettings();
-      renderCurrent();
+      if (!send) renderCurrent();
+    } else if (shared) {
+      alertBox('백업을 다 저장하지 않았어요', `${parts.length}개 중 ${shared}개만 저장했어요. 백업을 다시 해 주세요.`);
     }
   } catch (e) {
     b.done();
@@ -2902,7 +2952,7 @@ async function moveOut() {
 
 // a ZIP is known by when it was made and what it holds. ZIPs made on this device, or already put in, are skipped
 // when several are picked at once (the whole iCloud Drive folder can be picked every time).
-const zipKey = (meta) => `${meta.created}|${(meta.items || []).length}`;
+const zipKey = (meta) => `${meta.created}|${(meta.items || []).length}${meta.part ? `|p${meta.part}` : ''}`;
 function markZip(meta) {
   const a = (S.settings.zips || []).filter((k) => k !== zipKey(meta));
   a.push(zipKey(meta));
@@ -3320,7 +3370,7 @@ async function renderMore() {
       }, 'danger') : null)));
   parts.push(group('백업',
     el('p', {}, last ? `마지막 백업 ${dayLabel(dayOf(last))} ${timeOf(last)}` : '아직 백업한 적이 없어요.'),
-    el('p', {}, '사진·기록·도면을 ZIP 하나로 묶어요. 폰을 바꾸거나 앱을 지울 때 이 파일로 되살려요.'),
+    el('p', {}, '사진·기록·도면을 ZIP으로 묶어요. 두 번째부터는 지난 백업 뒤로 바뀐 것만 묶을 수도 있어요. 폰을 바꾸거나 앱을 지울 때 이 파일들을 한꺼번에 골라 되살려요.'),
     btns(btn('백업 파일 만들기', () => makeBackup(), 'primary'),
       btn('백업에서 복원', async () => {
         const fs = await pickFiles({ accept: '.zip,application/zip', multiple: true });

@@ -127,15 +127,29 @@ function dosTime(d) {
 // windows: names for a Korean Windows PC. The name field holds CP949 (what Windows' own unzip and older tools read) and
 // the Info-ZIP Unicode path field (0x7075) holds the exact UTF-8 name for tools that know it (7-Zip, Bandizip, this
 // app). Without it the names are UTF-8 with the UTF-8 flag (backups read back by the app).
+const ZIP_CHUNK = 4 << 20;
+// onProgress(i, n, bytesDone, bytesTotal)
 export async function makeZip(entries, onProgress, { windows = false } = {}) {
   const enc = new TextEncoder();
   const parts = [], central = [];
-  let offset = 0, i = 0;
+  let offset = 0, i = 0, done = 0;
+  const total = entries.reduce((n, e) => n + (e.blob ? e.blob.size : (e.text || '').length), 0);
   for (const e of entries) {
     if (e.name) e.name = e.name.normalize('NFC'); // composed Hangul: whole letters everywhere
     const data = e.blob || new Blob([e.text || ''], { type: 'text/plain' });
-    const buf = new Uint8Array(await data.arrayBuffer());
-    const crc = crc32(buf);
+    // CRC read 4MB at a time: a long video is never held in memory whole, and the screen gets its turn in between.
+    // e.crc may come in already known (kept from an earlier backup) and is left on e for the caller to keep.
+    let crc = e.crc;
+    if (crc == null) {
+      crc = 0;
+      for (let o = 0; o < data.size; o += ZIP_CHUNK) {
+        crc = crc32(new Uint8Array(await data.slice(o, o + ZIP_CHUNK).arrayBuffer()), crc);
+        if (onProgress) onProgress(i, entries.length, done + Math.min(data.size, o + ZIP_CHUNK), total);
+      }
+      e.crc = crc;
+    }
+    done += data.size;
+    const buf = { length: data.size };
     const utf8 = enc.encode(e.name), ascii = utf8.every((x) => x < 0x80);
     let name = utf8, flag = 0x0800, extra = new Uint8Array(0);
     if (windows && !ascii) {
@@ -160,7 +174,7 @@ export async function makeZip(entries, onProgress, { windows = false } = {}) {
     ch.setUint32(38, 0, true); ch.setUint32(42, offset, true);
     central.push(ch.buffer, name, extra);
     offset += 30 + name.length + extra.length + buf.length;
-    if (onProgress) onProgress(++i, entries.length);
+    if (onProgress) onProgress(++i, entries.length, done, total);
   }
   let csize = 0;
   for (const c of central) csize += c.byteLength;
