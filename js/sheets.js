@@ -29,7 +29,7 @@ export async function renderSheets() {
   list.replaceChildren(...rows.map((m) => el('div', { class: 'b-row' },
     el('button', { class: 'b-open', onclick: () => openSheet(m.id) },
       el('b', {}, shortName(m.name)),
-      el('small', {}, [kindOf(m).toUpperCase(), m.pages ? `${m.pages}장` : '장 수는 처음 열 때', fmtBytes(m.size || 0), `${dateText(m.added)} 넣음`].join(' · '))),
+      el('small', {}, [kindOf(m).toUpperCase(), m.pages ? `${m.pages}장` : m.crashed ? '열다가 앱이 꺼짐 · PDF로 넣어 주세요' : kindOf(m) === 'dwg' && m.size > DWG_SAFE_MB * 1e6 ? '커서 폰에서 열기 어려움' : '장 수는 처음 열 때', fmtBytes(m.size || 0), `${dateText(m.added)} 넣음`].join(' · '))),
     el('button', { class: 'icon-btn', 'aria-label': `${shortName(m.name)} 지우기`, onclick: () => removeSheet(m) }, '✕'))));
   if (q && !rows.length) list.append(el('p', { class: 'empty' }, '이름에 그 글자가 든 도면이 없어요.'));
 }
@@ -113,10 +113,30 @@ function pdfSource(doc) {
   };
 }
 
+// A DWG is read whole into the phone's memory (about 150MB for each MB of file). Past a few MB iOS closes the app
+// ("문제가 반복적으로 발생했습니다"), so a big one is not opened without asking, and a DWG that was being read when
+// the app went down is remembered and not tried again by itself.
+const DWG_SAFE_MB = 6;
+const OPENING_KEY = 'fp-dwg-opening';
+async function checkDwgCrash() {
+  let id = null;
+  try { id = localStorage.getItem(OPENING_KEY); localStorage.removeItem(OPENING_KEY); } catch (e) { return; }
+  if (!id) return;
+  const m = await db.get('sheets', id);
+  if (!m) return;
+  await db.put('sheets', { ...m, crashed: true });
+  await alertBox('DWG를 열다가 앱이 꺼졌어요', `${shortName(m.name)}\n이 DWG는 폰 메모리에 비해 너무 커요. 이 도면은 PDF로 바꾼 파일을 넣어 주세요.`);
+}
+
 async function openSheet(id, atPage = 0, atView = null) {
   const m = await db.get('sheets', id);
+  if (!m) { toast('도면 파일을 찾지 못했어요'); renderSheets(); return; }
+  if (kindOf(m) === 'dwg' && !m.pages && (m.crashed || m.size > DWG_SAFE_MB * 1e6)) {
+    const why = m.crashed ? '지난번에 이 DWG를 열다가 앱이 꺼졌어요.' : `이 DWG는 ${fmtBytes(m.size)}로 커서, 열면 폰 메모리가 모자라 앱이 꺼질 수 있어요.`;
+    if (!(await confirmBox('큰 DWG', `${why}\nPDF로 바꾼 파일을 쓰는 게 좋아요.`, '그래도 열기', true))) return;
+  }
   const f = await db.get('sheetFiles', id);
-  if (!m || !f || !f.blob) { toast('도면 파일을 찾지 못했어요'); renderSheets(); return; }
+  if (!f || !f.blob) { toast('도면 파일을 찾지 못했어요'); renderSheets(); return; }
   closeViewer();
   const gen = ++V.gen;
   V.meta = m;
@@ -131,10 +151,15 @@ async function openSheet(id, atPage = 0, atView = null) {
       if (!data) {
         const first = '\n처음 한 번만 시간이 걸려요. 다음부터는 바로 열려요.';
         setMsg('DWG 여는 중…' + first);
-        data = await readDwg(f.blob, (t) => { if (gen === V.gen) setMsg(`${t}…${first}`); });
+        try { localStorage.setItem(OPENING_KEY, id); } catch (e) { /* ignore */ }
+        try {
+          data = await readDwg(f.blob, (t) => { if (gen === V.gen) setMsg(`${t}…${first}`); });
+        } finally {
+          try { localStorage.removeItem(OPENING_KEY); } catch (e) { /* ignore */ }
+        }
         if (gen !== V.gen) return;
         try { await db.put('sheetFiles', { id: f.id, blob: f.blob, cache: data }); } catch (e) { /* no room to keep it: read again next time */ }
-        V.meta = { ...V.meta, pages: data.sheets.length };
+        V.meta = { ...V.meta, pages: data.sheets.length, crashed: false };
         db.put('sheets', V.meta).catch(() => {});
       }
       src = dwgSource(data);
@@ -333,9 +358,10 @@ export function sheetsState() {
 export function openSheetAt(id, page, view) { return openSheet(id, page, view); }
 
 export function bindSheets() {
+  setTimeout(() => { checkDwgCrash().then(() => { if ($('#scr-box').classList.contains('on')) renderSheets(); }).catch(() => {}); }, 1200);
   $('#bAdd').onclick = addSheets;
   $('#bFind').oninput = (e) => { B.find = e.target.value; renderSheets(); };
-  $('#svClose').onclick = closeViewer;
+  $('#svClose').onclick = () => { closeViewer(); renderSheets(); };
   $('#svPrev').onclick = () => { if (V.src && V.num > 1) showPage(V.num - 1); };
   $('#svNext').onclick = () => { if (V.src && V.num < V.src.pages) showPage(V.num + 1); };
   $('#svFit').onclick = () => { if (V.page) fit(); };

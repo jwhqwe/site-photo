@@ -106,11 +106,12 @@ function flatten(db) {
   const dicts = new Map((db.objects && db.objects.DICTIONARY || []).map((d) => [d.handle, d]));
   const filters = new Map((db.objects && db.objects.SPATIAL_FILTER || []).map((f) => [f.handle, f]));
 
-  const strokes = [], strokeClip = [], fills = [], fillClip = [], fillCol = [], texts = [], clips = [], rects = [];
+  // lines kept flat (x, y, x, y, …) rather than as small point arrays: much less memory on a phone
+  const SX = [], SS = [], strokeClip = [], fills = [], fillClip = [], fillCol = [], texts = [], clips = [], rects = [];
   const cmap = (m, pts) => pts.map(([x, y]) => [m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]]);
   const stroke = (pts, clip, layer) => {
     if (pts.length < 2) return;
-    strokes.push(pts); strokeClip.push(clip);
+    SS.push(SX.length / 2); for (const p of pts) SX.push(p[0], p[1]); strokeClip.push(clip);
     // sheet frames: a polyline running round an upright rectangle (every point on its edges, three corners or more)
     if (pts.length >= 4 && pts.length <= 12) {
       let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
@@ -141,15 +142,116 @@ function flatten(db) {
     const ib = sf.invertBlockMatrix || [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0];
     let vs = sf.vertices.map((v) => [ib[0] * v.x + ib[1] * v.y + ib[3], ib[4] * v.x + ib[5] * v.y + ib[7]]);
     if (vs.length === 2) { const [[ax, ay], [bx, by]] = vs; vs = [[ax, ay], [bx, ay], [bx, by], [ax, by]]; }
-    clips.push({ p: cmap(m, vs).flat(), parent });
+    const wp = cmap(m, vs);
+    // the clip's box (inside its parent's): what falls outside it is never drawn, so it is not even expanded
+    let bx = [Infinity, Infinity, -Infinity, -Infinity];
+    for (const [x, y] of wp) bx = [Math.min(bx[0], x), Math.min(bx[1], y), Math.max(bx[2], x), Math.max(bx[3], y)];
+    const pb = parent ? clipBox[parent - 1] : null;
+    if (pb) bx = [Math.max(bx[0], pb[0]), Math.max(bx[1], pb[1]), Math.min(bx[2], pb[2]), Math.min(bx[3], pb[3])];
+    clips.push({ p: wp.flat(), parent });
+    clipBox.push(bx);
     return clips.length; // clip ids start at 1; 0 means none
   };
 
+  // ---- boxes in an entity's own coordinates (cached), to skip what a clip cuts away without expanding it
+  const clipBox = [];
+  const boxCache = new WeakMap(), blockBoxCache = new Map();
+  const U = (b, x, y) => { if (x < b[0]) b[0] = x; if (y < b[1]) b[1] = y; if (x > b[2]) b[2] = x; if (y > b[3]) b[3] = y; };
+  const tbox = (m, b) => { // a box through a matrix: the box of its four corners
+    const o = [Infinity, Infinity, -Infinity, -Infinity];
+    for (const [x, y] of [[b[0], b[1]], [b[2], b[1]], [b[2], b[3]], [b[0], b[3]]]) U(o, m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]);
+    return o;
+  };
+  const insertLocal = (e, bp) => mul(mul(mul(ocs(e), T(e.insertionPoint.x, e.insertionPoint.y)), R(e.rotation || 0)), mul(S(e.xScale || 1, e.yScale || 1), T(-bp.x, -bp.y)));
+  function blockBox(name, depth) {
+    if (blockBoxCache.has(name)) return blockBoxCache.get(name);
+    blockBoxCache.set(name, null); // a block inside itself: unknown
+    const blk = blocks.get(name);
+    let b = null;
+    if (blk && blk.entities && depth < 12) {
+      b = [Infinity, Infinity, -Infinity, -Infinity];
+      for (const e of blk.entities) {
+        const lb = localBox(e, depth + 1);
+        if (!lb) { b = null; break; }
+        if (lb[0] <= lb[2]) { U(b, lb[0], lb[1]); U(b, lb[2], lb[3]); }
+      }
+    }
+    blockBoxCache.set(name, b);
+    return b;
+  }
+  function localBox(e, depth = 0) {
+    if (boxCache.has(e)) return boxCache.get(e);
+    let b = [Infinity, Infinity, -Infinity, -Infinity];
+    const pts = (vs) => { for (const v of vs || []) U(b, v.x, v.y); };
+    try {
+      switch (e.type) {
+        case 'LINE': U(b, e.startPoint.x, e.startPoint.y); U(b, e.endPoint.x, e.endPoint.y); break;
+        case 'LWPOLYLINE': case 'POLYLINE2D': case 'POLYLINE3D': case 'POLYLINE': {
+          pts(e.vertices);
+          const pad = (e.vertices || []).some((v) => v.bulge) ? Math.max(b[2] - b[0], b[3] - b[1]) * 0.5 : 0;
+          b = [b[0] - pad, b[1] - pad, b[2] + pad, b[3] + pad];
+          if (ocs(e) !== I) b = tbox(MIRROR, b);
+          break;
+        }
+        case 'CIRCLE': case 'ARC': U(b, e.center.x - e.radius, e.center.y - e.radius); U(b, e.center.x + e.radius, e.center.y + e.radius); if (ocs(e) !== I) b = tbox(MIRROR, b); break;
+        case 'ELLIPSE': { const r = Math.hypot(e.majorAxisEndPoint.x, e.majorAxisEndPoint.y); U(b, e.center.x - r, e.center.y - r); U(b, e.center.x + r, e.center.y + r); if (ocs(e) !== I) b = tbox(MIRROR, b); break; }
+        case 'SPLINE': pts(e.controlPoints); pts(e.fitPoints); break;
+        case 'SOLID': case 'TRACE': pts([e.corner1, e.corner2, e.corner3, e.corner4].filter(Boolean)); if (ocs(e) !== I) b = tbox(MIRROR, b); break;
+        case 'TEXT': case 'MTEXT': case 'ATTRIB': {
+          const t = e.type === 'ATTRIB' ? (e.text || {}) : e;
+          const p = e.insertionPoint || t.startPoint || t.endPoint;
+          const h = t.textHeight || 0, txt = e.type === 'ATTRIB' ? t.text : e.text;
+          const r = h * (String(txt || '').length + 2) * 1.5 + (e.rectWidth || 0);
+          if (p) { U(b, p.x - r, p.y - r); U(b, p.x + r, p.y + r); }
+          if (ocs(e) !== I) b = tbox(MIRROR, b);
+          break;
+        }
+        case 'HATCH': {
+          for (const bp of e.boundaryPaths || []) {
+            pts(bp.vertices);
+            for (const ed of bp.edges || []) {
+              if (ed.start) U(b, ed.start.x, ed.start.y);
+              if (ed.end && ed.type === 1) U(b, ed.end.x, ed.end.y);
+              if (ed.center) { const r = ed.radius != null ? ed.radius : Math.hypot((ed.end || {}).x || 0, (ed.end || {}).y || 0); U(b, ed.center.x - r, ed.center.y - r); U(b, ed.center.x + r, ed.center.y + r); }
+              pts(ed.controlPoints);
+            }
+          }
+          if (ocs(e) !== I) b = tbox(MIRROR, b);
+          break;
+        }
+        case 'INSERT': {
+          const blk = blocks.get(e.name);
+          const bb = blk && blockBox(e.name, depth);
+          if (!bb) { b = null; break; }
+          if (bb[0] > bb[2]) break;
+          const nc = Math.max(1, e.columnCount || 1), nr = Math.max(1, e.rowCount || 1);
+          const bb2 = [bb[0], bb[1], bb[2] + (nc - 1) * (e.columnSpacing || 0) / (e.xScale || 1), bb[3] + (nr - 1) * (e.rowSpacing || 0) / (e.yScale || 1)];
+          b = tbox(insertLocal(e, blk.basePoint || { x: 0, y: 0 }), [Math.min(bb[0], bb2[2]), Math.min(bb[1], bb2[3]), Math.max(bb[2], bb2[2]), Math.max(bb[3], bb2[3])]);
+          for (const a of e.attribs || []) { const ab = localBox(a, depth + 1); if (ab && ab[0] <= ab[2]) { U(b, ab[0], ab[1]); U(b, ab[2], ab[3]); } }
+          break;
+        }
+        case 'DIMENSION': { const bb = e.name && blockBox(e.name, depth); b = bb ? bb.slice() : null; break; }
+        default: b = null; // unknown kinds are never skipped
+      }
+    } catch (err) { b = null; }
+    boxCache.set(e, b);
+    return b;
+  }
+
   const walk = (ents, m, clip, depth, parentLayer) => {
+    const cb = clip ? clipBox[clip - 1] : null;
     for (const e of ents || []) {
       if (e.isVisible === false) continue;
       const layer = e.layer === '0' && parentLayer ? parentLayer : e.layer;
       if (hidden(layer)) continue;
+      if (cb) {
+        const lb = localBox(e);
+        if (lb) {
+          if (lb[0] > lb[2]) continue; // nothing in it
+          const wb = tbox(m, lb);
+          if (wb[2] < cb[0] || wb[0] > cb[2] || wb[3] < cb[1] || wb[1] > cb[3]) continue; // all of it cut away
+        }
+      }
       try {
         const om = mul(m, ocs(e));
         switch (e.type) {
@@ -271,7 +373,7 @@ function flatten(db) {
   const named = cand.length > 0;
   if (!named) cand = rects;
   const xs = [], ys = [];
-  for (let i = 0; i < strokes.length; i += 3) for (const p of strokes[i]) { xs.push(p[0]); ys.push(p[1]); }
+  for (let i = 0; i < SX.length; i += 6) { xs.push(SX[i]); ys.push(SX[i + 1]); }
   xs.sort((a, b) => a - b); ys.sort((a, b) => a - b);
   const q = (a, f) => (a.length ? a[Math.min(a.length - 1, Math.max(0, Math.floor(a.length * f)))] : 0);
   const ext = [q(xs, 0.002), q(ys, 0.002), q(xs, 0.998), q(ys, 0.998)];
@@ -294,9 +396,9 @@ function flatten(db) {
   const labels = sheets.map(() => '');
   if (sheets[0] !== ext) {
     let out = 0, n = 0;
-    for (let i = 0; i < strokes.length; i += 5) {
+    for (let i = 0; i < SS.length; i += 5) {
       if (strokeClip[i]) continue; // clipped plans spill outside on purpose
-      const p = strokes[i][0];
+      const p = [SX[2 * SS[i]], SX[2 * SS[i] + 1]];
       n++;
       if (!sheets.some((r) => p[0] >= r[0] && p[0] <= r[2] && p[1] >= r[1] && p[1] <= r[3])) out++;
     }
@@ -305,12 +407,11 @@ function flatten(db) {
 
   // pack (coordinates from an origin so they fit in 32-bit floats)
   const ox = ext[0], oy = ext[1];
-  let np = 0;
-  for (const s of strokes) np += s.length;
-  const sc = new Float32Array(np * 2), ss = new Uint32Array(strokes.length + 1), sclip = new Uint32Array(strokeClip);
+  const sc = new Float32Array(SX.length), ss = new Uint32Array(SS.length + 1), sclip = new Uint32Array(strokeClip);
+  for (let i = 0; i < SX.length; i += 2) { sc[i] = SX[i] - ox; sc[i + 1] = SX[i + 1] - oy; }
+  SX.length = 0;
+  ss.set(SS); ss[SS.length] = sc.length / 2;
   let k = 0;
-  strokes.forEach((s, i) => { ss[i] = k / 2; for (const p of s) { sc[k++] = p[0] - ox; sc[k++] = p[1] - oy; } });
-  ss[strokes.length] = k / 2;
   let nf = 0, nr = 0;
   for (const f of fills) { nr += f.length; for (const r of f) nf += r.length; }
   const fc = new Float32Array(nf * 2), fs = new Uint32Array(nr + 1), fr = new Uint32Array(fills.length + 1);
