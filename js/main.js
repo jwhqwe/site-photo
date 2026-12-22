@@ -12,8 +12,8 @@ import { loadTodos, renderTodos, bindTodos, todosForBackup, restoreTodos, routin
 import { openDialog, confirmBox, alertBox, promptText, choose, offerFile, busy, pickFiles } from './ui.js';
 import { askAI, aiErrorText } from './ai.js';
 
-const APP_VERSION = '1.18.3';
-const APP_DATE = '2026-12-21';
+const APP_VERSION = '1.18.4';
+const APP_DATE = '2026-12-22';
 
 // Start screen: shows the running version (the one this code is) long enough to read, then fades out. A tap skips it.
 // The gauge fills 0 → 100 %: it follows the start-up steps, never runs ahead of them, and is paced so it reaches 100 %
@@ -2605,8 +2605,8 @@ function drawPlanDynamic(g, px) {
   if (!fl) return;
   // a filled dot with a white ring and a dark edge: it stands out on a white drawing and on dark hatching alike
   for (const q of [...planPins].sort((a, b) => a.open - b.open)) { // open issues on top
-    svg('circle', { cx: q.p[0], cy: q.p[1], r: 8.5 * px, class: 'pin-edge', 'stroke-width': 1.5 * px }, g);
-    svg('circle', { cx: q.p[0], cy: q.p[1], r: 6.5 * px, class: q.open ? 'pin-open' : 'pin-dot', 'stroke-width': 2.5 * px }, g);
+    svg('circle', { cx: q.p[0], cy: q.p[1], r: 5 * px, class: 'pin-edge', 'stroke-width': 1 * px }, g);
+    svg('circle', { cx: q.p[0], cy: q.p[1], r: 3.6 * px, class: q.open ? 'pin-open' : 'pin-dot', 'stroke-width': 1.6 * px }, g);
   }
   const sel = S.planSel;
   if (sel && sel.floor === fl.key && sel.p) svg('circle', { cx: sel.p[0], cy: sel.p[1], r: 22 * px, class: 'tap-ring', 'stroke-width': 2 * px }, g);
