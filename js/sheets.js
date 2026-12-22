@@ -113,7 +113,7 @@ function pdfSource(doc) {
   };
 }
 
-async function openSheet(id) {
+async function openSheet(id, atPage = 0, atView = null) {
   const m = await db.get('sheets', id);
   const f = await db.get('sheetFiles', id);
   if (!m || !f || !f.blob) { toast('도면 파일을 찾지 못했어요'); renderSheets(); return; }
@@ -145,7 +145,8 @@ async function openSheet(id) {
       src = pdfSource(doc);
     }
     V.src = src;
-    await showPage(Math.min(Math.max(1, m.lastPage || 1), src.pages));
+    V.restore = atView;
+    await showPage(Math.min(Math.max(1, atPage || m.lastPage || 1), src.pages));
     db.put('sheets', { ...V.meta, opened: Date.now() }).catch(() => {});
   } catch (e) {
     if (gen !== V.gen) return;
@@ -181,6 +182,12 @@ async function showPage(n) {
   $('#svHi').hidden = true;
   fit();
   await drawBase();
+  // reopened after iOS closed the app: the same spot and zoom
+  if (V.restore && gen === V.gen) {
+    const r = stage().getBoundingClientRect(), v = V.restore;
+    V.restore = null;
+    if (v.w && Math.abs(v.w - r.width) < 2 && Math.abs(v.h - r.height) < 2) { V.s = v.s; V.tx = v.tx; V.ty = v.ty; apply(); }
+  }
   if (gen !== V.gen) return;
   setMsg('');
   if (V.meta && V.meta.lastPage !== n) { V.meta = { ...V.meta, lastPage: n }; db.put('sheets', V.meta).catch(() => {}); }
@@ -316,6 +323,14 @@ function bindGestures() {
   for (const t of ['gesturestart', 'gesturechange']) st.addEventListener(t, (e) => e.preventDefault());
   new ResizeObserver(() => { if (V.page && !$('#sheetView').hidden) { const atFit = V.s <= V.fit * 1.02; if (atFit) fit(); else apply(); } }).observe(st);
 }
+
+// what the viewer shows, kept by main.js so a restart can come back to it
+export function sheetsState() {
+  if (!V.meta || !V.src || $('#sheetView').hidden) return null;
+  const r = stage().getBoundingClientRect();
+  return { id: V.meta.id, page: V.num, view: { s: V.s, tx: V.tx, ty: V.ty, w: r.width, h: r.height } };
+}
+export function openSheetAt(id, page, view) { return openSheet(id, page, view); }
 
 export function bindSheets() {
   $('#bAdd').onclick = addSheets;

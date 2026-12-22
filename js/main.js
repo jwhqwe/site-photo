@@ -8,17 +8,27 @@ import { PlanView, svg, ptsAttr, centroid, polyDist } from './plan.js';
 import { Camera, nativeCapture, sensors, headingToPlan, calibFor, bearingOf, FAN_HALF } from './camera.js';
 import { openScan, canvasFromBlob, findPaper } from './scan.js';
 import { ledgerXlsx, ledgerPdf, ledgerSlots } from './ledger.js';
-import { renderSheets, bindSheets } from './sheets.js';
+import { renderSheets, bindSheets, sheetsState, openSheetAt } from './sheets.js';
 import { openDialog, confirmBox, alertBox, promptText, choose, offerFile, busy, pickFiles } from './ui.js';
 import { askAI, aiErrorText } from './ai.js';
 
-const APP_VERSION = '1.20.0';
+const APP_VERSION = '1.20.1';
 const APP_DATE = '2026-12-22';
 
 // Start screen: shows the running version (the one this code is) long enough to read, then fades out. A tap skips it.
 // The gauge fills 0 → 100 %: it follows the start-up steps, never runs ahead of them, and is paced so it reaches 100 %
 // just as the screen closes (a quick start fills it smoothly over the 2.5 s instead of jumping and waiting).
-const SPLASH_MIN_MS = 2500;
+// iOS closes a home-screen app it has not shown for a while (or when it needs the memory), and it then starts again
+// from nothing. Where you were is kept (localStorage, this phone only), so such a restart opens right there, without
+// the start screen's wait and without waiting on the network for a new version.
+const RESUME_KEY = 'fp-resume';
+const RESUME = (() => {
+  try {
+    const r = JSON.parse(localStorage.getItem(RESUME_KEY) || 'null');
+    return r && Date.now() - r.t < 12 * 3600e3 && r.v === APP_VERSION ? r : null;
+  } catch (e) { return null; }
+})();
+const SPLASH_MIN_MS = RESUME ? 0 : 2500;
 const SPLASH_FROM = performance.now();
 const SPL = { real: 0 };
 function splashProgress(p) { SPL.real = Math.max(SPL.real, p); }
@@ -3354,6 +3364,17 @@ function setStatusColor(t) {
   const panel = getComputedStyle(document.documentElement).getPropertyValue('--panel').trim() || '#ffffff';
   m.setAttribute('content', t === 'camera' ? '#000000' : panel);
 }
+function saveResume() {
+  if (!S.pkg) return;
+  try {
+    const box = sheetsState();
+    const sc = $(`.screen[data-tab="${S.tab}"] .scroll`);
+    localStorage.setItem(RESUME_KEY, JSON.stringify({
+      t: Date.now(), v: APP_VERSION, tab: S.tab, day: S.day, planFloor: S.planFloor, issueFilter: S.issueFilter,
+      scroll: sc ? Math.round(sc.scrollTop) : 0, sheetItem: C.open && C.item ? C.item.id : null, box,
+    }));
+  } catch (e) { /* private mode or full: just start fresh next time */ }
+}
 function showTab(t) {
   const prev = S.tab;
   setStatusColor(t);
@@ -3375,6 +3396,7 @@ function showTab(t) {
   else if (t === 'issues') renderIssues();
   else if (t === 'box') renderSheets();
   else if (t === 'more') renderMore();
+  if (prev !== t) saveResume();
 }
 // on the camera screen a message shows over the lens keys: not over the picture being framed, not over the shutter
 function placeToast() {
@@ -3498,13 +3520,20 @@ function bindUI() {
   // leaving the app for a moment keeps the camera; iOS pauses it and it resumes on return
   let hiddenAt = 0;
   document.addEventListener('visibilitychange', () => {
-    if (document.hidden) { hiddenAt = Date.now(); return; }
+    if (document.hidden) {
+      hiddenAt = Date.now();
+      saveResume();
+      // not while a video is being made, and not just after starting (iOS hides the app around its camera prompt)
+      if (!cam.recording && cam.startedAt && Date.now() - cam.startedAt > 3000) cam.stop();
+      return;
+    }
     // back after a while (or on another day): TBM mode is over. iPhone can report "shown" without having reported
     // "hidden" (around its permission windows, e.g. the camera prompt right after + 찍기): that is not a return.
     if (S.mode === 'tbm' && hiddenAt && (Date.now() - hiddenAt > 10 * 60e3 || dayOf(hiddenAt) !== today())) { S.mode = 'normal'; renderCamBanner(); }
     hiddenAt = 0;
     if (S.tab === 'camera' && $('#sheet').hidden && S.pkg) startCamera();
   });
+  window.addEventListener('pagehide', saveResume);
   sensors.onturn = renderCamTurn;
   window.addEventListener('resize', placeToast);
   bindViewerGestures();
@@ -3535,9 +3564,19 @@ function showWelcome() {
   w.hidden = false;
 }
 
-function startApp() {
+function startApp(r = null) {
   updateBadge();
-  showTab('camera');
+  if (!r) { showTab('camera'); return; }
+  if (r.day) S.day = r.day;
+  if (r.planFloor && S.floors.some((f) => f.key === r.planFloor)) S.planFloor = r.planFloor;
+  if (r.issueFilter) S.issueFilter = r.issueFilter;
+  const tab = $(`#tabs button[data-tab="${r.tab}"]`) ? r.tab : 'camera';
+  showTab(tab);
+  if (r.scroll) requestAnimationFrame(() => { const sc = $(`.screen[data-tab="${tab}"] .scroll`); if (sc) sc.scrollTop = r.scroll; });
+  // a photo whose location step was cut off: back to that step
+  const it = r.sheetItem && S.byId.get(r.sheetItem);
+  if (it && !it.pin && !it.tbm && !it.doc) openSheet({ mode: 'edit', item: it });
+  else if (r.box && r.box.id) openSheetAt(r.box.id, r.box.page, r.box.view);
 }
 
 function registerSW() {
@@ -3576,6 +3615,25 @@ async function updateOnLaunch(regP) {
   return false;
 }
 
+// after a quick restart: look for a new version without making anyone wait. If one arrives within a few seconds and
+// nothing has been touched yet, restart into it (it opens at the same place); otherwise it is used next time.
+async function updateQuietly(regP) {
+  if (!regP || !navigator.serviceWorker.controller || navigator.onLine === false) return;
+  const t0 = Date.now();
+  let touched = false;
+  const mark = () => { touched = true; };
+  document.addEventListener('pointerdown', mark, { once: true, capture: true });
+  const reg = await regP;
+  if (!reg) return;
+  S.updating = true; // the "새 버전을 받았어요" toast is handled here
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (!touched && Date.now() - t0 < 8000 && !cam.recording && !C.open) { saveResume(); location.reload(); return; }
+    toast('새 버전을 받았어요. 앱을 다시 열면 바뀌어요.', 3500);
+  }, { once: true });
+  try { await reg.update(); } catch (e) { /* offline or busy: next time */ }
+  if (!reg.installing && !reg.waiting) S.updating = false;
+}
+
 async function boot() {
   try {
     await db.openDB();
@@ -3599,7 +3657,7 @@ async function boot() {
   if (drafts.length) await putRecords(drafts.map((d) => ({ ...d, draft: false })));
   bindUI();
   const regP = registerSW();
-  if (await updateOnLaunch(regP)) return;
+  if (!RESUME && (await updateOnLaunch(regP))) return;
   // once: drawings and photos that an earlier restore saved as the whole backup ZIP
   let repaired = null;
   if (!(await db.kvGet('zipRepair'))) {
@@ -3612,8 +3670,9 @@ async function boot() {
   if (!pkg) { showWelcome(); hideSplash(); return; }
   applyPkg(pkg);
   splashProgress(90);
-  startApp();
+  startApp(RESUME);
   hideSplash();
+  if (RESUME) updateQuietly(regP);
   if (repaired) repairNotice(repaired);
 }
 
