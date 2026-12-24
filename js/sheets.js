@@ -206,7 +206,7 @@ async function openSheet(id, atPage = 0, atView = null) {
   try {
     let src;
     if (kindOf(m) === 'dwg') {
-      let data = f.cache && f.cache.v === 4 ? f.cache : null; // v4: frames found even when a text layer is called ...FORM...
+      let data = f.cache && f.cache.v === 5 ? f.cache : null; // v5: sheet borders placed as blocks or outside drawings count as frames
       if (!data) {
         const first = '\n처음 한 번만 시간이 걸려요. 다음부터는 바로 열려요.';
         setMsg('DWG 여는 중…' + first);

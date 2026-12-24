@@ -144,13 +144,18 @@ function flatten(db, xdbs = new Map()) {
   const CH = 1 << 20, SXc = [];
   let SXn = 0;
   const SXget = (i) => SXc[i >>> 20][i & (CH - 1)];
+  // which layer each line is on: only when the converter on a computer asks (the app never needs it)
+  const layerIds = self.wantLayers ? new Map() : null, strokeLayer = [];
   const SS = [], strokeClip = [], fills = [], fillClip = [], fillCol = [], texts = [], clips = [], rects = [];
   const cmap = (m, pts) => pts.map(([x, y]) => [m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]]);
   const stroke = (pts, clip, layer) => {
     // a broken point (missing, or not a number) would leave the line lists out of step: drop it first
-    if (!pts.every((p) => p && Number.isFinite(p[0]) && Number.isFinite(p[1]))) pts = pts.filter((p) => p && Number.isFinite(p[0]) && Number.isFinite(p[1]));
+    // (a point a billion units out is a construction line or a broken block, never part of a building)
+    const okP = (p) => p && Number.isFinite(p[0]) && Number.isFinite(p[1]) && Math.abs(p[0]) < 1e9 && Math.abs(p[1]) < 1e9;
+    if (!pts.every(okP)) pts = pts.filter(okP);
     if (pts.length < 2) return;
     SS.push(SXn / 2); strokeClip.push(clip);
+    if (layerIds) { if (!layerIds.has(layer)) layerIds.set(layer, layerIds.size); strokeLayer.push(layerIds.get(layer)); }
     for (const p of pts) {
       if (!(SXn & (CH - 1))) SXc.push(new Float64Array(CH));
       const c = SXc[SXn >>> 20], k = SXn & (CH - 1);
@@ -167,7 +172,7 @@ function flatten(db, xdbs = new Map()) {
       }
     }
   };
-  const fill = (rings, clip, col) => { const rs = rings.filter((r) => r.length >= 3); if (rs.length) { fills.push(rs); fillClip.push(clip); fillCol.push(col); } };
+  const fill = (rings, clip, col) => { const rs = rings.filter((r) => r.length >= 3 && r.every((p) => Math.abs(p[0]) < 1e9 && Math.abs(p[1]) < 1e9)); if (rs.length) { fills.push(rs); fillClip.push(clip); fillCol.push(col); } };
   const text = (m, x, y, h, rot, wf, str, ha, va, clip) => {
     const t = special(str).trim();
     if (!t || !(h > 0)) return;
@@ -298,6 +303,24 @@ function flatten(db, xdbs = new Map()) {
           if (wb[2] < cb[0] || wb[0] > cb[2] || wb[3] < cb[1] || wb[1] > cb[3]) continue; // all of it cut away
         }
       }
+      // a sheet border placed as a block or an outside drawing (XREF-FORM, TITLE, 도곽): its outline is a sheet frame
+      if (depth === 0 && e.type === 'INSERT' && /BORD|FORM|TITL|FRAME|SHEET|도곽|도면틀/i.test(e.name || '')) {
+        try {
+          // its outline from what can be measured (a border's text or hatch may not be)
+          let blk = cx.blocks.get(e.name), ecx = cx;
+          const xr = xrefOf(blk);
+          if (xr) { blk = { entities: xr.db.entities, basePoint: blk.basePoint }; ecx = xr.cx; }
+          const bb = [Infinity, Infinity, -Infinity, -Infinity];
+          for (const be of (blk && blk.entities) || []) {
+            const lb = localBox(be, 1, ecx);
+            if (lb && lb[0] <= lb[2]) { U(bb, lb[0], lb[1]); U(bb, lb[2], lb[3]); }
+          }
+          if (bb[0] < bb[2] && bb[1] < bb[3]) {
+            const wb = tbox(mul(m, insertLocal(e, blk.basePoint || { x: 0, y: 0 })), bb);
+            rects.push([wb[0], wb[1], wb[2], wb[3], 'FORM-BLOCK ' + e.name]);
+          }
+        } catch (err) { /* no frame from it */ }
+      }
       try {
         const om = mul(m, ocs(e));
         switch (e.type) {
@@ -422,7 +445,21 @@ function flatten(db, xdbs = new Map()) {
   for (let i = 0; i < SXn; i += every) { xs.push(SXget(i)); ys.push(SXget(i + 1)); }
   xs.sort((a, b) => a - b); ys.sort((a, b) => a - b);
   const q = (a, f) => (a.length ? a[Math.min(a.length - 1, Math.max(0, Math.floor(a.length * f)))] : 0);
-  const ext = [q(xs, 0.002), q(ys, 0.002), q(xs, 0.998), q(ys, 0.998)];
+  // the drawing's size: the middle of the points, widened to everything within half that size again
+  // (so plans at the edge are not cut, while a stray line far away still does not shrink the drawing)
+  const core = [q(xs, 0.002), q(ys, 0.002), q(xs, 0.998), q(ys, 0.998)];
+  const mx = (core[2] - core[0]) * 0.5, my = (core[3] - core[1]) * 0.5;
+  const ext = [Infinity, Infinity, -Infinity, -Infinity];
+  for (let i = 0; i < xs.length; i++) {
+    const x = xs[i];
+    if (x >= core[0] - mx && x <= core[2] + mx) { if (x < ext[0]) ext[0] = x; if (x > ext[2]) ext[2] = x; }
+  }
+  for (let i = 0; i < ys.length; i++) {
+    const y = ys[i];
+    if (y >= core[1] - my && y <= core[3] + my) { if (y < ext[1]) ext[1] = y; if (y > ext[3]) ext[3] = y; }
+  }
+  if (!(ext[2] > ext[0])) { ext[0] = core[0]; ext[2] = core[2]; }
+  if (!(ext[3] > ext[1])) { ext[1] = core[1]; ext[3] = core[3]; }
   const pickSheets = (cand, named) => {
     if (!cand.length) return [];
     const out = [];
@@ -449,9 +486,13 @@ function flatten(db, xdbs = new Map()) {
     return !all || inside / all < (named ? 0.03 : 0.5) ? [] : out;
   };
   // frames on a layer named for them first; if those don't work out (a text layer called G-FORM-TEXT), any rectangle
-  const namedCand = rects.filter((r) => /BORD|FORM|TITL|FRAME|SHEET|도곽|도면틀/i.test(r[4] || ''));
+  // in turn: rectangles on a frame layer, then border blocks (XREF-FORM placed once per sheet), then any rectangle
+  const blockFrames = rects.filter((r) => String(r[4]).startsWith('FORM-BLOCK '));
+  const lines = rects.filter((r) => !String(r[4]).startsWith('FORM-BLOCK '));
+  const namedCand = lines.filter((r) => /BORD|FORM|TITL|FRAME|SHEET|도곽|도면틀/i.test(r[4] || ''));
   let sheets = pickSheets(namedCand, true);
-  if (!sheets.length && namedCand.length < rects.length) sheets = pickSheets(rects, false);
+  if (!sheets.length && blockFrames.length) sheets = pickSheets(blockFrames, true);
+  if (!sheets.length && namedCand.length < lines.length) sheets = pickSheets(lines, false);
   if (!sheets.length) sheets = [ext];
   const H = Math.max(...sheets.map((r) => r[3] - r[1]));
   sheets.sort((a, b) => (Math.abs(a[3] - b[3]) > H * 0.5 ? b[3] - a[3] : a[0] - b[0]));
@@ -485,7 +526,8 @@ function flatten(db, xdbs = new Map()) {
   for (const t of texts) { t.x -= ox; t.y -= oy; }
   for (const c of clips) for (let i = 0; i < c.p.length; i += 2) { c.p[i] -= ox; c.p[i + 1] -= oy; }
   return {
-    v: 4, org: [ox, oy], sc, ss, sclip, fc, fs, fr, fclip, fcol, texts, clips,
+    v: 5, org: [ox, oy], sc, ss, sclip, fc, fs, fr, fclip, fcol, texts, clips,
+    ...(layerIds ? { slayer: new Uint16Array(strokeLayer), layerNames: [...layerIds.keys()] } : {}),
     sheets: sheets.map((r) => [r[0] - ox, r[1] - oy, r[2] - ox, r[3] - oy]), labels,
   };
 }
