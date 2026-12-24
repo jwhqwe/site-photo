@@ -102,11 +102,13 @@ async function addSheets() {
     const blob = await ownCopy(src, kind === 'pdf' ? 'application/pdf' : 'application/acad');
     let pages = 0;
     if (kind === 'pdf') { try { pages = await pageCount(blob); } catch (e) { skipped.push(name); return; } }
-    const old = B.list.find((m) => m.name === name && (m.folder || '') === (folder || ''));
+    // the same drawing put in before without a folder moves into the folder (no second copy)
+    const old = B.list.find((m) => m.name === name && (m.folder || '') === (folder || '')) ||
+      (folder ? B.list.find((m) => m.name === name && !m.folder) : null);
     const id = old ? old.id : uid('s');
     await db.put('sheetFiles', { id, blob });
     await db.put('sheets', { id, name, folder: folder || undefined, kind, size: blob.size, pages, added: Date.now(), lastPage: 1 });
-    if (old) { replaced++; B.list[B.list.indexOf(old)] = { ...old }; } else { added++; B.list.push({ id, name, folder }); }
+    if (old) { replaced++; old.folder = folder; } else { added++; B.list.push({ id, name, folder }); }
     if (kind === 'dwg') dwg++;
   };
   try {
