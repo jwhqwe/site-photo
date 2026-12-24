@@ -5,19 +5,26 @@ import { LibreDwg, Dwg_File_Type } from '../vendor/libredwg-web-0.9.10/dist/libr
 
 const LIB_DIR = new URL('../vendor/libredwg-web-0.9.10/wasm', import.meta.url).href;
 const step = (t) => self.postMessage({ step: t });
+let LIB = null;
 
 self.onmessage = async (ev) => {
   try {
     step('DWG 읽는 프로그램 준비 중');
     const lib = await LibreDwg.create(LIB_DIR);
+    LIB = lib;
     step('DWG 읽는 중');
     const dwg = lib.dwg_read_data(new Uint8Array(ev.data.buf), Dwg_File_Type.DWG);
     if (!dwg) throw new Error('DWG를 읽지 못했어요');
     step('선과 글자 정리 중');
     const db = lib.convert(dwg);
     try { lib.dwg_free(dwg); } catch (e) { /* the worker is closed anyway */ }
+    // drawings this one refers to (external references), when given by name: { 'xref-form': ArrayBuffer }
+    const xdbs = new Map();
+    for (const [name, b] of Object.entries(ev.data.xrefs || {})) {
+      try { const x = lib.dwg_read_data(new Uint8Array(b), Dwg_File_Type.DWG); if (x) { xdbs.set(name.toLowerCase(), lib.convert(x)); lib.dwg_free(x); } } catch (e) { /* skip it */ }
+    }
     step('시트 나누는 중');
-    const out = flatten(db);
+    const out = flatten(db, xdbs);
     const tr = [out.sc.buffer, out.ss.buffer, out.sclip.buffer, out.fc.buffer, out.fs.buffer, out.fr.buffer, out.fclip.buffer, out.fcol.buffer];
     self.postMessage({ done: out }, tr);
   } catch (e) {
@@ -99,12 +106,38 @@ function plainMtext(s) {
 const special = (s) => String(s || '').replace(/%%[cC]/g, 'Ø').replace(/%%[dD]/g, '°').replace(/%%[pP]/g, '±').replace(/%%[uUoO]/g, '').replace(/%%%/g, '%');
 
 // ------------------------------------------------------------ walk the drawing
-function flatten(db) {
+// what one drawing's names refer to: its layers, blocks and clip records
+function ctxOf(db) {
   const layers = new Map((db.tables.LAYER && db.tables.LAYER.entries || []).map((l) => [l.name, l]));
-  const hidden = (n) => { const l = layers.get(n); return !!(l && (l.off || l.frozen)); };
-  const blocks = new Map((db.tables.BLOCK_RECORD && db.tables.BLOCK_RECORD.entries || []).map((b) => [b.name, b]));
-  const dicts = new Map((db.objects && db.objects.DICTIONARY || []).map((d) => [d.handle, d]));
-  const filters = new Map((db.objects && db.objects.SPATIAL_FILTER || []).map((f) => [f.handle, f]));
+  return {
+    hidden: (n) => { const l = layers.get(n); return !!(l && (l.off || l.frozen)); },
+    blocks: new Map((db.tables.BLOCK_RECORD && db.tables.BLOCK_RECORD.entries || []).map((b) => [b.name, b])),
+    dicts: new Map((db.objects && db.objects.DICTIONARY || []).map((d) => [d.handle, d])),
+    filters: new Map((db.objects && db.objects.SPATIAL_FILTER || []).map((f) => [f.handle, f])),
+    blockBoxCache: new Map(),
+  };
+}
+
+function flatten(db, xdbs = new Map()) {
+  const C0 = ctxOf(db);
+  const xctx = new Map();
+  // an external reference (a block with no contents of its own, flag 4) drawn from the other drawing of that name
+  const xrefOf = (blk) => {
+    if (!blk || !(blk.flags & 4) || (blk.entities && blk.entities.length)) return null;
+    const k = String(blk.name).toLowerCase();
+    if (!xdbs.has(k) && typeof self.readXref === 'function' && LIB) {
+      // on a computer the converter can hand over the referenced drawing by name (never in the app)
+      xdbs.set(k, null);
+      try {
+        const b = self.readXref(blk.name);
+        const x = b && LIB.dwg_read_data(new Uint8Array(b), Dwg_File_Type.DWG);
+        if (x) { xdbs.set(k, LIB.convert(x)); LIB.dwg_free(x); }
+      } catch (e) { /* not found or unreadable: drawn without it */ }
+    }
+    if (!xdbs.get(k)) return null;
+    if (!xctx.has(k)) xctx.set(k, { db: xdbs.get(k), cx: ctxOf(xdbs.get(k)) });
+    return xctx.get(k);
+  };
 
   // lines kept flat (x, y, x, y, …) rather than as small point arrays: much less memory on a phone
   const SX = [], SS = [], strokeClip = [], fills = [], fillClip = [], fillCol = [], texts = [], clips = [], rects = [];
@@ -134,10 +167,10 @@ function flatten(db) {
     if (m[0] * m[3] - m[1] * m[2] < 0) { r += Math.PI; ha = 2 - ha; } // a mirrored block keeps its text readable
     texts.push({ x: X, y: Y, h: h * sy, r, w: wf || 1, t, ha, va, clip });
   };
-  const clipOf = (ins, m, parent) => {
-    const xd = dicts.get(ins.ownerDictionaryHardId);
-    const fd = xd && xd.entries && dicts.get(xd.entries.ACAD_FILTER);
-    const sf = fd && fd.entries && filters.get(fd.entries.SPATIAL);
+  const clipOf = (ins, m, parent, cx) => {
+    const xd = cx.dicts.get(ins.ownerDictionaryHardId);
+    const fd = xd && xd.entries && cx.dicts.get(xd.entries.ACAD_FILTER);
+    const sf = fd && fd.entries && cx.filters.get(fd.entries.SPATIAL);
     if (!sf || !sf.vertices || sf.vertices.length < 2) return parent;
     const ib = sf.invertBlockMatrix || [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0];
     let vs = sf.vertices.map((v) => [ib[0] * v.x + ib[1] * v.y + ib[3], ib[4] * v.x + ib[5] * v.y + ib[7]]);
@@ -155,7 +188,7 @@ function flatten(db) {
 
   // ---- boxes in an entity's own coordinates (cached), to skip what a clip cuts away without expanding it
   const clipBox = [];
-  const boxCache = new WeakMap(), blockBoxCache = new Map();
+  const boxCache = new WeakMap();
   const U = (b, x, y) => { if (x < b[0]) b[0] = x; if (y < b[1]) b[1] = y; if (x > b[2]) b[2] = x; if (y > b[3]) b[3] = y; };
   const tbox = (m, b) => { // a box through a matrix: the box of its four corners
     const o = [Infinity, Infinity, -Infinity, -Infinity];
@@ -163,23 +196,25 @@ function flatten(db) {
     return o;
   };
   const insertLocal = (e, bp) => mul(mul(mul(ocs(e), T(e.insertionPoint.x, e.insertionPoint.y)), R(e.rotation || 0)), mul(S(e.xScale || 1, e.yScale || 1), T(-bp.x, -bp.y)));
-  function blockBox(name, depth) {
-    if (blockBoxCache.has(name)) return blockBoxCache.get(name);
-    blockBoxCache.set(name, null); // a block inside itself: unknown
-    const blk = blocks.get(name);
+  function blockBox(name, depth, cx) {
+    if (cx.blockBoxCache.has(name)) return cx.blockBoxCache.get(name);
+    cx.blockBoxCache.set(name, null); // a block inside itself: unknown
+    let blk = cx.blocks.get(name), ecx = cx;
+    const xr = xrefOf(blk);
+    if (xr) { blk = { entities: xr.db.entities }; ecx = xr.cx; }
     let b = null;
     if (blk && blk.entities && depth < 12) {
       b = [Infinity, Infinity, -Infinity, -Infinity];
       for (const e of blk.entities) {
-        const lb = localBox(e, depth + 1);
+        const lb = localBox(e, depth + 1, ecx);
         if (!lb) { b = null; break; }
         if (lb[0] <= lb[2]) { U(b, lb[0], lb[1]); U(b, lb[2], lb[3]); }
       }
     }
-    blockBoxCache.set(name, b);
+    cx.blockBoxCache.set(name, b);
     return b;
   }
-  function localBox(e, depth = 0) {
+  function localBox(e, depth = 0, cx = C0) {
     if (boxCache.has(e)) return boxCache.get(e);
     let b = [Infinity, Infinity, -Infinity, -Infinity];
     const pts = (vs) => { for (const v of vs || []) U(b, v.x, v.y); };
@@ -220,17 +255,17 @@ function flatten(db) {
           break;
         }
         case 'INSERT': {
-          const blk = blocks.get(e.name);
-          const bb = blk && blockBox(e.name, depth);
+          const blk = cx.blocks.get(e.name);
+          const bb = blk && blockBox(e.name, depth, cx);
           if (!bb) { b = null; break; }
           if (bb[0] > bb[2]) break;
           const nc = Math.max(1, e.columnCount || 1), nr = Math.max(1, e.rowCount || 1);
           const bb2 = [bb[0], bb[1], bb[2] + (nc - 1) * (e.columnSpacing || 0) / (e.xScale || 1), bb[3] + (nr - 1) * (e.rowSpacing || 0) / (e.yScale || 1)];
           b = tbox(insertLocal(e, blk.basePoint || { x: 0, y: 0 }), [Math.min(bb[0], bb2[2]), Math.min(bb[1], bb2[3]), Math.max(bb[2], bb2[2]), Math.max(bb[3], bb2[3])]);
-          for (const a of e.attribs || []) { const ab = localBox(a, depth + 1); if (ab && ab[0] <= ab[2]) { U(b, ab[0], ab[1]); U(b, ab[2], ab[3]); } }
+          for (const a of e.attribs || []) { const ab = localBox(a, depth + 1, cx); if (ab && ab[0] <= ab[2]) { U(b, ab[0], ab[1]); U(b, ab[2], ab[3]); } }
           break;
         }
-        case 'DIMENSION': { const bb = e.name && blockBox(e.name, depth); b = bb ? bb.slice() : null; break; }
+        case 'DIMENSION': { const bb = e.name && blockBox(e.name, depth, cx); b = bb ? bb.slice() : null; break; }
         default: b = null; // unknown kinds are never skipped
       }
     } catch (err) { b = null; }
@@ -238,14 +273,14 @@ function flatten(db) {
     return b;
   }
 
-  const walk = (ents, m, clip, depth, parentLayer) => {
+  const walk = (ents, m, clip, depth, parentLayer, cx = C0) => {
     const cb = clip ? clipBox[clip - 1] : null;
     for (const e of ents || []) {
       if (e.isVisible === false) continue;
       const layer = e.layer === '0' && parentLayer ? parentLayer : e.layer;
-      if (hidden(layer)) continue;
+      if (cx.hidden(layer)) continue;
       if (cb) {
-        const lb = localBox(e);
+        const lb = localBox(e, 0, cx);
         if (lb) {
           if (lb[0] > lb[2]) continue; // nothing in it
           const wb = tbox(m, lb);
@@ -341,7 +376,9 @@ function flatten(db) {
           }
           case 'INSERT': {
             if (depth > 12) break;
-            const blk = blocks.get(e.name);
+            let blk = cx.blocks.get(e.name), ecx = cx;
+            const xr = xrefOf(blk);
+            if (xr) { blk = { entities: xr.db.entities, basePoint: blk.basePoint }; ecx = xr.cx; }
             if (!blk || !blk.entities) break;
             const bp = blk.basePoint || { x: 0, y: 0 };
             const nc = Math.max(1, e.columnCount || 1), nr = Math.max(1, e.rowCount || 1);
@@ -349,16 +386,16 @@ function flatten(db) {
               for (let ri = 0; ri < nr; ri++) {
                 const mi = mul(mul(mul(mul(mul(m, ocs(e)), T(e.insertionPoint.x, e.insertionPoint.y)), R(e.rotation || 0)),
                   T(ci * (e.columnSpacing || 0), ri * (e.rowSpacing || 0))), mul(S(e.xScale || 1, e.yScale || 1), T(-bp.x, -bp.y)));
-                const cl = clipOf(e, mi, clip);
-                walk(blk.entities, mi, cl, depth + 1, layer);
+                const cl = clipOf(e, mi, clip, cx);
+                walk(blk.entities, mi, cl, depth + 1, layer, ecx);
               }
             }
-            for (const a of e.attribs || []) walk([a], m, clip, depth + 1, layer);
+            for (const a of e.attribs || []) walk([a], m, clip, depth + 1, layer, cx);
             break;
           }
           case 'DIMENSION': {
-            const blk = e.name && blocks.get(e.name);
-            if (blk && blk.entities && depth < 12) walk(blk.entities, m, clip, depth + 1, layer);
+            const blk = e.name && cx.blocks.get(e.name);
+            if (blk && blk.entities && depth < 12) walk(blk.entities, m, clip, depth + 1, layer, cx);
             break;
           }
           default: break;

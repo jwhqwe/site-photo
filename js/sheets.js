@@ -2,36 +2,70 @@
 // Files stay in IndexedDB on this phone (never sent anywhere, not in the backup file because of their size).
 // The page is drawn once to fit the screen; when zoomed in, the part on screen is drawn again sharp.
 // A DWG is read on the phone the first time it is opened (js/dwg-worker.js) and what came out is kept with the file.
-import { $, el, uid, toast, fmtBytes, ownCopy, headOf } from './util.js';
+import { $, el, uid, toast, fmtBytes, ownCopy, headOf, readZip, isZipHead } from './util.js';
 import { confirmBox, alertBox, busy, pickFiles } from './ui.js';
 import { loadPdfLib } from './plan.js';
 import { readDwg, dwgSource, isDwgHead } from './dwg.js';
 import * as db from './db.js';
 
-const B = { list: [], find: '' };
+const B = { list: [], find: '', open: new Set() }; // open: folders shown unfolded
 const V = { src: null, meta: null, page: null, num: 1, w: 0, h: 0, s: 1, tx: 0, ty: 0, fit: 1, gen: 0, base: null, hi: null, timer: 0, hiView: null };
 
-const cmpName = (a, b) => a.name.localeCompare(b.name, 'ko', { numeric: true });
+const cmpName = (a, b) => (a.folder || '').localeCompare(b.folder || '', 'ko', { numeric: true }) || a.name.localeCompare(b.name, 'ko', { numeric: true });
 const shortName = (n) => n.replace(/\.(pdf|dwg)$/i, '');
 const kindOf = (m) => m.kind || 'pdf';
 const dateText = (ts) => { const d = new Date(ts); return `${d.getMonth() + 1}/${d.getDate()}`; };
 
 async function load() { B.list = (await db.all('sheets')).sort(cmpName); }
 
+function sheetRow(m, showFolder) {
+  const info = [kindOf(m).toUpperCase(), m.pages ? `${m.pages}장` : m.crashed ? '열다가 앱이 꺼짐 · PDF로 넣어 주세요' : kindOf(m) === 'dwg' && m.size > DWG_SAFE_MB * 1e6 ? '커서 폰에서 열기 어려움' : '장 수는 처음 열 때', fmtBytes(m.size || 0), `${dateText(m.added)} 넣음`];
+  if (showFolder && m.folder) info.unshift(m.folder);
+  return el('div', { class: 'b-row' },
+    el('button', { class: 'b-open', onclick: () => openSheet(m.id) }, el('b', {}, shortName(m.name)), el('small', {}, info.join(' · '))),
+    el('button', { class: 'icon-btn', 'aria-label': `${shortName(m.name)} 지우기`, onclick: () => removeSheet(m) }, '✕'));
+}
+
+// a folder (from a ZIP that held folders): one line that unfolds into its drawings
+function folderRow(name, items) {
+  const open = B.open.has(name);
+  const size = items.reduce((n, m) => n + (m.size || 0), 0);
+  const head = el('div', { class: 'b-row b-folder' + (open ? ' open' : '') },
+    el('button', { class: 'b-open', 'aria-expanded': String(open), onclick: () => { if (open) B.open.delete(name); else B.open.add(name); renderSheets(); } },
+      el('b', {}, `${open ? '▾' : '▸'} ${name}`), el('small', {}, `도면 ${items.length}개 · ${fmtBytes(size)}`)),
+    el('button', { class: 'icon-btn', 'aria-label': `${name} 폴더 지우기`, onclick: () => removeFolder(name, items) }, '✕'));
+  return open ? [head, el('div', { class: 'b-in' }, ...items.map((m) => sheetRow(m, false)))] : [head];
+}
+
 export async function renderSheets() {
   await load();
   const q = B.find.trim().toLowerCase();
-  const rows = q ? B.list.filter((m) => m.name.toLowerCase().includes(q)) : B.list;
+  const rows = q ? B.list.filter((m) => m.name.toLowerCase().includes(q) || (m.folder || '').toLowerCase().includes(q)) : B.list;
   const total = B.list.reduce((n, m) => n + (m.size || 0), 0);
   $('#bInfo').textContent = B.list.length ? `도면 ${B.list.length}개 · ${fmtBytes(total)}${q ? ` · 찾은 것 ${rows.length}개` : ''}` : '';
   $('#bEmpty').hidden = B.list.length > 0;
   const list = $('#bList');
-  list.replaceChildren(...rows.map((m) => el('div', { class: 'b-row' },
-    el('button', { class: 'b-open', onclick: () => openSheet(m.id) },
-      el('b', {}, shortName(m.name)),
-      el('small', {}, [kindOf(m).toUpperCase(), m.pages ? `${m.pages}장` : m.crashed ? '열다가 앱이 꺼짐 · PDF로 넣어 주세요' : kindOf(m) === 'dwg' && m.size > DWG_SAFE_MB * 1e6 ? '커서 폰에서 열기 어려움' : '장 수는 처음 열 때', fmtBytes(m.size || 0), `${dateText(m.added)} 넣음`].join(' · '))),
-    el('button', { class: 'icon-btn', 'aria-label': `${shortName(m.name)} 지우기`, onclick: () => removeSheet(m) }, '✕'))));
-  if (q && !rows.length) list.append(el('p', { class: 'empty' }, '이름에 그 글자가 든 도면이 없어요.'));
+  if (q) {
+    list.replaceChildren(...rows.map((m) => sheetRow(m, true)));
+    if (!rows.length) list.append(el('p', { class: 'empty' }, '이름에 그 글자가 든 도면이 없어요.'));
+    return;
+  }
+  const out = [], folders = new Map();
+  for (const m of rows) {
+    if (!m.folder) { out.push(sheetRow(m, false)); continue; }
+    if (!folders.has(m.folder)) folders.set(m.folder, []);
+    folders.get(m.folder).push(m);
+  }
+  const fl = [...folders.entries()].flatMap(([name, items]) => folderRow(name, items));
+  list.replaceChildren(...fl, ...out);
+}
+
+async function removeFolder(name, items) {
+  if (!(await confirmBox('폴더 지우기', `${name}\n안의 도면 ${items.length}개를 이 폰에서 지울까요? 컴퓨터에 있는 원본은 그대로예요.`, '모두 지우기', true))) return;
+  for (const m of items) { await db.del('sheetFiles', m.id); await db.del('sheets', m.id); }
+  B.open.delete(name);
+  toast(`${items.length}개 지웠어요`);
+  renderSheets();
 }
 
 async function pageCount(blob) {
@@ -46,35 +80,58 @@ const DWG_LIB = ['vendor/libredwg-web-0.9.10/dist/libredwg-web.js', 'vendor/libr
 // the DWG reader is big (8MB): it is fetched once, kept for use without internet, when the first DWG goes in
 function fetchDwgLib() { if (navigator.onLine !== false) for (const u of DWG_LIB) fetch(u).catch(() => {}); }
 
+// what one file is: a PDF, a DWG, or a ZIP holding them (in folders)
+async function kindOfFile(blob) {
+  const head = await headOf(blob, 6);
+  if (head.length >= 5 && String.fromCharCode(...head.slice(0, 5)) === '%PDF-') return 'pdf';
+  if (isDwgHead(head)) return 'dwg';
+  if (isZipHead(head)) return 'zip';
+  return null;
+}
+
 async function addSheets() {
   const files = await pickFiles({ multiple: true }); // no type filter: the iPhone would grey out .dwg
   if (!files.length) return;
   const b = busy('도면 넣는 중…');
   let added = 0, replaced = 0, dwg = 0;
   const skipped = [];
+  // one drawing in: a PDF or DWG, from a picked file or from inside a ZIP (folder = its folder in the ZIP)
+  const putOne = async (src, name, folder) => {
+    const kind = await kindOfFile(src);
+    if (kind !== 'pdf' && kind !== 'dwg') { skipped.push(name); return; }
+    const blob = await ownCopy(src, kind === 'pdf' ? 'application/pdf' : 'application/acad');
+    let pages = 0;
+    if (kind === 'pdf') { try { pages = await pageCount(blob); } catch (e) { skipped.push(name); return; } }
+    const old = B.list.find((m) => m.name === name && (m.folder || '') === (folder || ''));
+    const id = old ? old.id : uid('s');
+    await db.put('sheetFiles', { id, blob });
+    await db.put('sheets', { id, name, folder: folder || undefined, kind, size: blob.size, pages, added: Date.now(), lastPage: 1 });
+    if (old) { replaced++; B.list[B.list.indexOf(old)] = { ...old }; } else { added++; B.list.push({ id, name, folder }); }
+    if (kind === 'dwg') dwg++;
+  };
   try {
     for (let i = 0; i < files.length; i++) {
       const f = files[i];
       b.set(`도면 넣는 중… ${i + 1}/${files.length}`);
-      const head = await headOf(f, 6);
-      const isPdf = head.length >= 5 && String.fromCharCode(...head.slice(0, 5)) === '%PDF-';
-      const isDwg = !isPdf && isDwgHead(head);
-      if (!isPdf && !isDwg) { skipped.push(f.name); continue; }
-      const blob = await ownCopy(f, isPdf ? 'application/pdf' : 'application/acad');
-      let pages = 0;
-      if (isPdf) { try { pages = await pageCount(blob); } catch (e) { skipped.push(f.name); continue; } }
-      const old = B.list.find((m) => m.name === f.name);
-      const id = old ? old.id : uid('s');
-      await db.put('sheetFiles', { id, blob });
-      await db.put('sheets', { id, name: f.name, kind: isPdf ? 'pdf' : 'dwg', size: blob.size, pages, added: Date.now(), lastPage: 1 });
-      if (old) replaced++; else added++;
-      if (isDwg) dwg++;
-      await load();
+      if ((await kindOfFile(f)) !== 'zip') { await putOne(f, f.name, ''); continue; }
+      let z;
+      try { z = await readZip(f, { inflate: true }); } catch (e) { skipped.push(`${f.name} (${e.message})`); continue; }
+      const names = [...z.keys()].filter((n) => /\.(pdf|dwg)$/i.test(n) && !/(^|\/)__MACOSX\//.test(n));
+      let k = 0;
+      for (const n of names) {
+        b.set(`${f.name} 넣는 중… ${++k}/${names.length}`);
+        const parts = n.split('/');
+        const v = z.get(n);
+        let src;
+        try { src = typeof v === 'function' ? await v() : v; } catch (e) { skipped.push(n); continue; }
+        await putOne(src, parts.pop(), parts.join(' / '));
+      }
+      if (!names.length) skipped.push(`${f.name} (안에 PDF·DWG가 없어요)`);
     }
   } catch (e) {
     b.done();
     const full = e && (e.name === 'QuotaExceededError' || /quota/i.test(String(e.message)));
-    await alertBox('도면을 다 넣지 못했어요', full ? '폰 저장 공간이 모자라요. 안 쓰는 도면을 지우고 다시 넣어 주세요.' : String(e && e.message || e));
+    await alertBox('도면을 다 넣지 못했어요', (added || replaced ? `${added + replaced}개는 넣었어요.\n` : '') + (full ? '폰 저장 공간이 모자라요. 안 쓰는 도면을 지우고 다시 넣어 주세요.' : String(e && e.message || e)));
     renderSheets();
     return;
   }
@@ -82,7 +139,7 @@ async function addSheets() {
   if (dwg) fetchDwgLib();
   renderSheets();
   const msg = [added && `${added}개 넣음`, replaced && `같은 이름 ${replaced}개 새로 바꿈`].filter(Boolean).join(' · ');
-  if (skipped.length) await alertBox(msg || '넣은 도면이 없어요', `PDF나 DWG가 아니라서 빼놓은 파일: ${skipped.join(', ')}`);
+  if (skipped.length) await alertBox(msg || '넣은 도면이 없어요', `PDF나 DWG가 아니라서 빼놓은 파일: ${skipped.slice(0, 12).join(', ')}${skipped.length > 12 ? ` 외 ${skipped.length - 12}개` : ''}`);
   else if (msg) toast(dwg ? `${msg} · DWG는 처음 열 때 정리하느라 시간이 좀 걸려요` : msg, dwg ? 3200 : 1800);
 }
 

@@ -184,8 +184,9 @@ export async function makeZip(entries, onProgress, { windows = false } = {}) {
   end.setUint32(12, csize, true); end.setUint32(16, offset, true);
   return new Blob([...parts, ...central, end.buffer], { type: 'application/zip' });
 }
-// reads zips written by makeZip (stored entries only)
-export async function readZip(blob) {
+// reads zips written by makeZip (stored entries only).
+// { inflate: true }: a compressed entry (as a computer's zip makes) comes as a Promise of its unpacked Blob
+export async function readZip(blob, opt = {}) {
   const tail = new DataView(await blob.slice(Math.max(0, blob.size - 65557)).arrayBuffer());
   let eocd = -1;
   for (let p = tail.byteLength - 22; p >= 0; p--) if (tail.getUint32(p, true) === 0x06054b50) { eocd = p; break; }
@@ -206,10 +207,14 @@ export async function readZip(blob) {
       if (id === 0x7075 && sz > 5) name = dec.decode(new Uint8Array(cd.buffer, cd.byteOffset + q + 9, sz - 5));
       q += 4 + sz;
     }
-    if (method !== 0) throw new Error('zip: 압축된 항목은 읽을 수 없어요 (' + name + ')');
+    const deflated = method === 8 && opt.inflate && typeof DecompressionStream === 'function';
+    if (method !== 0 && !deflated) throw new Error('zip: 압축된 항목은 읽을 수 없어요 (' + name + ')');
     const lh = new DataView(await blob.slice(lho, lho + 30).arrayBuffer());
     const start = lho + 30 + lh.getUint16(26, true) + lh.getUint16(28, true);
-    out.set(name, blob.slice(start, start + size));
+    if (deflated) {
+      const part = blob.slice(start, start + size); // size: the packed size here
+      out.set(name, () => new Response(part.stream().pipeThrough(new DecompressionStream('deflate-raw'))).blob());
+    } else out.set(name, blob.slice(start, start + size));
     p += 46 + nlen + xlen + clen;
   }
   return out;
