@@ -140,11 +140,22 @@ function flatten(db, xdbs = new Map()) {
   };
 
   // lines kept flat (x, y, x, y, …) rather than as small point arrays: much less memory on a phone
-  const SX = [], SS = [], strokeClip = [], fills = [], fillClip = [], fillCol = [], texts = [], clips = [], rects = [];
+  // points in fixed blocks: one plain array stops growing past about 120 million numbers (a big plan has more)
+  const CH = 1 << 20, SXc = [];
+  let SXn = 0;
+  const SXget = (i) => SXc[i >>> 20][i & (CH - 1)];
+  const SS = [], strokeClip = [], fills = [], fillClip = [], fillCol = [], texts = [], clips = [], rects = [];
   const cmap = (m, pts) => pts.map(([x, y]) => [m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]]);
   const stroke = (pts, clip, layer) => {
+    // a broken point (missing, or not a number) would leave the line lists out of step: drop it first
+    if (!pts.every((p) => p && Number.isFinite(p[0]) && Number.isFinite(p[1]))) pts = pts.filter((p) => p && Number.isFinite(p[0]) && Number.isFinite(p[1]));
     if (pts.length < 2) return;
-    SS.push(SX.length / 2); for (const p of pts) SX.push(p[0], p[1]); strokeClip.push(clip);
+    SS.push(SXn / 2); strokeClip.push(clip);
+    for (const p of pts) {
+      if (!(SXn & (CH - 1))) SXc.push(new Float64Array(CH));
+      const c = SXc[SXn >>> 20], k = SXn & (CH - 1);
+      c[k] = p[0]; c[k + 1] = p[1]; SXn += 2;
+    }
     // sheet frames: a polyline running round an upright rectangle (every point on its edges, three corners or more)
     if (pts.length >= 4 && pts.length <= 12) {
       let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
@@ -406,16 +417,15 @@ function flatten(db, xdbs = new Map()) {
   walk(db.entities, I, 0, 0, '');
 
   // sheets: the biggest rectangles (sheet frames), else the whole drawing
-  let cand = rects.filter((r) => /BORD|FORM|TITL|FRAME|SHEET|도곽|도면틀/i.test(r[4] || ''));
-  const named = cand.length > 0;
-  if (!named) cand = rects;
   const xs = [], ys = [];
-  for (let i = 0; i < SX.length; i += 6) { xs.push(SX[i]); ys.push(SX[i + 1]); }
+  const every = Math.max(6, 2 * Math.floor(SXn / 4e6)); // a few million points are plenty for the drawing's size
+  for (let i = 0; i < SXn; i += every) { xs.push(SXget(i)); ys.push(SXget(i + 1)); }
   xs.sort((a, b) => a - b); ys.sort((a, b) => a - b);
   const q = (a, f) => (a.length ? a[Math.min(a.length - 1, Math.max(0, Math.floor(a.length * f)))] : 0);
   const ext = [q(xs, 0.002), q(ys, 0.002), q(xs, 0.998), q(ys, 0.998)];
-  let sheets = [];
-  if (cand.length) {
+  const pickSheets = (cand, named) => {
+    if (!cand.length) return [];
+    const out = [];
     const maxW = Math.max(...cand.map((r) => r[2] - r[0]));
     const top = cand.find((r) => r[2] - r[0] === maxW);
     const asp = (r) => (r[2] - r[0]) / (r[3] - r[1]);
@@ -425,19 +435,23 @@ function flatten(db, xdbs = new Map()) {
     const seen = new Set();
     for (const r of big) {
       const k = r.slice(0, 4).map((v) => Math.round(v / (maxW * 0.01))).join(',');
-      if (!seen.has(k)) { seen.add(k); sheets.push(r.slice(0, 4)); }
+      if (!seen.has(k)) { seen.add(k); out.push(r.slice(0, 4)); }
     }
     // the frames must hold a fair share of what is drawn (not a legend box that happens to be the biggest rectangle,
     // whatever stray far-off lines make the drawing's overall size)
     let inside = 0, all = 0;
     for (let i = 0; i < SS.length; i += 3) {
       if (strokeClip[i]) continue;
-      const x = SX[2 * SS[i]], y = SX[2 * SS[i] + 1];
+      const x = SXget(2 * SS[i]), y = SXget(2 * SS[i] + 1);
       all++;
-      if (sheets.some((r) => x >= r[0] && x <= r[2] && y >= r[1] && y <= r[3])) inside++;
+      if (out.some((r) => x >= r[0] && x <= r[2] && y >= r[1] && y <= r[3])) inside++;
     }
-    if (!all || inside / all < (named ? 0.03 : 0.5)) sheets = [];
-  }
+    return !all || inside / all < (named ? 0.03 : 0.5) ? [] : out;
+  };
+  // frames on a layer named for them first; if those don't work out (a text layer called G-FORM-TEXT), any rectangle
+  const namedCand = rects.filter((r) => /BORD|FORM|TITL|FRAME|SHEET|도곽|도면틀/i.test(r[4] || ''));
+  let sheets = pickSheets(namedCand, true);
+  if (!sheets.length && namedCand.length < rects.length) sheets = pickSheets(rects, false);
   if (!sheets.length) sheets = [ext];
   const H = Math.max(...sheets.map((r) => r[3] - r[1]));
   sheets.sort((a, b) => (Math.abs(a[3] - b[3]) > H * 0.5 ? b[3] - a[3] : a[0] - b[0]));
@@ -447,7 +461,7 @@ function flatten(db, xdbs = new Map()) {
     let out = 0, n = 0;
     for (let i = 0; i < SS.length; i += 5) {
       if (strokeClip[i]) continue; // clipped plans spill outside on purpose
-      const p = [SX[2 * SS[i]], SX[2 * SS[i] + 1]];
+      const p = [SXget(2 * SS[i]), SXget(2 * SS[i] + 1)];
       n++;
       if (!sheets.some((r) => p[0] >= r[0] && p[0] <= r[2] && p[1] >= r[1] && p[1] <= r[3])) out++;
     }
@@ -456,9 +470,9 @@ function flatten(db, xdbs = new Map()) {
 
   // pack (coordinates from an origin so they fit in 32-bit floats)
   const ox = ext[0], oy = ext[1];
-  const sc = new Float32Array(SX.length), ss = new Uint32Array(SS.length + 1), sclip = new Uint32Array(strokeClip);
-  for (let i = 0; i < SX.length; i += 2) { sc[i] = SX[i] - ox; sc[i + 1] = SX[i + 1] - oy; }
-  SX.length = 0;
+  const sc = new Float32Array(SXn), ss = new Uint32Array(SS.length + 1), sclip = new Uint32Array(strokeClip);
+  for (let i = 0; i < SXn; i += 2) { sc[i] = SXget(i) - ox; sc[i + 1] = SXget(i + 1) - oy; }
+  SXc.length = 0;
   ss.set(SS); ss[SS.length] = sc.length / 2;
   let k = 0;
   let nf = 0, nr = 0;
@@ -471,7 +485,7 @@ function flatten(db, xdbs = new Map()) {
   for (const t of texts) { t.x -= ox; t.y -= oy; }
   for (const c of clips) for (let i = 0; i < c.p.length; i += 2) { c.p[i] -= ox; c.p[i + 1] -= oy; }
   return {
-    v: 3, org: [ox, oy], sc, ss, sclip, fc, fs, fr, fclip, fcol, texts, clips,
+    v: 4, org: [ox, oy], sc, ss, sclip, fc, fs, fr, fclip, fcol, texts, clips,
     sheets: sheets.map((r) => [r[0] - ox, r[1] - oy, r[2] - ox, r[3] - oy]), labels,
   };
 }
