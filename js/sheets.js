@@ -3,12 +3,19 @@
 // The page is drawn once to fit the screen; when zoomed in, the part on screen is drawn again sharp.
 // A DWG is read on the phone the first time it is opened (js/dwg-worker.js) and what came out is kept with the file.
 import { $, el, uid, toast, fmtBytes, ownCopy, headOf, readZip, isZipHead } from './util.js';
-import { confirmBox, alertBox, busy, pickFiles } from './ui.js';
+import { confirmBox, alertBox, busy, pickFiles, choose, promptText } from './ui.js';
 import { loadPdfLib } from './plan.js';
 import { readDwg, dwgSource, isDwgHead } from './dwg.js';
 import * as db from './db.js';
 
-const B = { list: [], find: '', open: new Set() }; // open: folders shown unfolded
+// path: the folder being looked at, as on a computer ([] = the top); sel: drawings ticked in 선택 mode
+const PATH_KEY = 'fp-box-path';
+const B = { list: [], find: '', path: readPath(), sel: null };
+function readPath() { try { const v = JSON.parse(localStorage.getItem(PATH_KEY) || '[]'); return Array.isArray(v) ? v.map(String) : []; } catch (e) { return []; } }
+function savePath() { try { localStorage.setItem(PATH_KEY, JSON.stringify(B.path)); } catch (e) { /* only a convenience */ } }
+const SEP = ' / ';
+const partsOf = (folder) => (folder ? String(folder).split(SEP).map((x) => x.trim()).filter(Boolean) : []);
+const joinPath = (parts) => parts.join(SEP);
 const V = { src: null, meta: null, page: null, num: 1, w: 0, h: 0, s: 1, tx: 0, ty: 0, fit: 1, gen: 0, base: null, hi: null, timer: 0, hiView: null };
 
 const cmpName = (a, b) => (a.folder || '').localeCompare(b.folder || '', 'ko', { numeric: true }) || a.name.localeCompare(b.name, 'ko', { numeric: true });
@@ -18,52 +25,166 @@ const dateText = (ts) => { const d = new Date(ts); return `${d.getMonth() + 1}/$
 
 async function load() { B.list = (await db.all('sheets')).sort(cmpName); }
 
-function sheetRow(m, showFolder) {
-  const info = [kindOf(m).toUpperCase(), m.pages ? `${m.pages}장` : m.crashed ? '열다가 앱이 꺼짐 · PDF로 넣어 주세요' : kindOf(m) === 'dwg' && m.size > DWG_SAFE_MB * 1e6 ? '커서 폰에서 열기 어려움' : '장 수는 처음 열 때', fmtBytes(m.size || 0), `${dateText(m.added)} 넣음`];
-  if (showFolder && m.folder) info.unshift(m.folder);
-  return el('div', { class: 'b-row' },
-    el('button', { class: 'b-open', onclick: () => openSheet(m.id) }, el('b', {}, shortName(m.name)), el('small', {}, info.join(' · '))),
-    el('button', { class: 'icon-btn', 'aria-label': `${shortName(m.name)} 지우기`, onclick: () => removeSheet(m) }, '✕'));
+function infoOf(m) {
+  return [kindOf(m).toUpperCase(), m.pages ? `${m.pages}장` : m.crashed ? '열다가 앱이 꺼짐 · PDF로 넣어 주세요' : kindOf(m) === 'dwg' && m.size > DWG_SAFE_MB * 1e6 ? '커서 폰에서 열기 어려움' : '장 수는 처음 열 때', fmtBytes(m.size || 0), `${dateText(m.added)} 넣음`];
 }
 
-// a folder (from a ZIP that held folders): one line that unfolds into its drawings
+function sheetRow(m, showFolder) {
+  const info = infoOf(m);
+  if (showFolder && m.folder) info.unshift(partsOf(m.folder).join(' › '));
+  if (B.sel) {
+    const on = B.sel.has(m.id);
+    return el('div', { class: 'b-row b-pick' + (on ? ' on' : '') },
+      el('button', { class: 'b-open', 'aria-pressed': String(on), onclick: () => { if (on) B.sel.delete(m.id); else B.sel.add(m.id); renderSheets(); } },
+        el('b', {}, `${on ? '☑' : '☐'} ${shortName(m.name)}`), el('small', {}, info.join(' · '))));
+  }
+  return el('div', { class: 'b-row' },
+    el('button', { class: 'b-open', onclick: () => openSheet(m.id) }, el('b', {}, shortName(m.name)), el('small', {}, info.join(' · '))),
+    el('button', { class: 'icon-btn', 'aria-label': `${shortName(m.name)} 옮기기·지우기`, onclick: () => sheetMenu(m) }, '⋯'));
+}
+
+// a folder inside the one being looked at: tap to go in, ⋯ to rename or delete everything in it
 function folderRow(name, items) {
-  const open = B.open.has(name);
   const size = items.reduce((n, m) => n + (m.size || 0), 0);
-  const head = el('div', { class: 'b-row b-folder' + (open ? ' open' : '') },
-    el('button', { class: 'b-open', 'aria-expanded': String(open), onclick: () => { if (open) B.open.delete(name); else B.open.add(name); renderSheets(); } },
-      el('b', {}, `${open ? '▾' : '▸'} ${name}`), el('small', {}, `도면 ${items.length}개 · ${fmtBytes(size)}`)),
-    el('button', { class: 'icon-btn', 'aria-label': `${name} 폴더 지우기`, onclick: () => removeFolder(name, items) }, '✕'));
-  return open ? [head, el('div', { class: 'b-in' }, ...items.map((m) => sheetRow(m, false)))] : [head];
+  const path = [...B.path, name];
+  return el('div', { class: 'b-row b-folder' },
+    el('button', { class: 'b-open', onclick: () => goTo(path) },
+      el('b', {}, `📁 ${name}`), el('small', {}, `도면 ${items.length}개 · ${fmtBytes(size)}`)),
+    B.sel ? el('span') : el('button', { class: 'icon-btn', 'aria-label': `${name} 폴더 이름 바꾸기·지우기`, onclick: () => folderMenu(path, items) }, '⋯'));
+}
+
+function goTo(path) { B.path = path; savePath(); renderSheets(); const sc = $('#scr-box .scroll'); if (sc) sc.scrollTop = 0; }
+
+// 도면함 › 3. 작업도면 › 연결통로 흙막이도면: each step goes back there
+function crumbs() {
+  const bar = el('nav', { class: 'b-crumbs', 'aria-label': '지금 보는 폴더' });
+  if (B.path.length) bar.append(el('button', { class: 'btn b-up', 'aria-label': '위 폴더로', onclick: () => goTo(B.path.slice(0, -1)) }, '‹'));
+  bar.append(el('button', { class: 'b-crumb' + (B.path.length ? '' : ' cur'), onclick: () => goTo([]) }, '도면함'));
+  B.path.forEach((p, i) => {
+    bar.append(el('span', { class: 'b-sep' }, '›'));
+    bar.append(el('button', { class: 'b-crumb' + (i === B.path.length - 1 ? ' cur' : ''), onclick: () => goTo(B.path.slice(0, i + 1)) }, p));
+  });
+  return bar;
+}
+
+function selBar() {
+  const n = B.sel.size;
+  return el('div', { class: 'b-selbar' },
+    el('span', {}, n ? `${n}개 고름` : '옮기거나 지울 도면을 누르세요'),
+    el('button', { class: 'btn', disabled: !n, onclick: () => moveSheets([...B.sel]) }, '옮기기'),
+    el('button', { class: 'btn danger', disabled: !n, onclick: () => removeSheets([...B.sel]) }, '지우기'),
+    el('button', { class: 'btn', onclick: () => { B.sel = null; renderSheets(); } }, '끝'));
 }
 
 export async function renderSheets() {
   await load();
   const q = B.find.trim().toLowerCase();
-  const rows = q ? B.list.filter((m) => m.name.toLowerCase().includes(q) || (m.folder || '').toLowerCase().includes(q)) : B.list;
   const total = B.list.reduce((n, m) => n + (m.size || 0), 0);
-  $('#bInfo').textContent = B.list.length ? `도면 ${B.list.length}개 · ${fmtBytes(total)}${q ? ` · 찾은 것 ${rows.length}개` : ''}` : '';
   $('#bEmpty').hidden = B.list.length > 0;
   const list = $('#bList');
+  const tools = el('div', { class: 'b-tools' });
+  if (B.sel) tools.append(selBar());
   if (q) {
-    list.replaceChildren(...rows.map((m) => sheetRow(m, true)));
+    const rows = B.list.filter((m) => m.name.toLowerCase().includes(q) || (m.folder || '').toLowerCase().includes(q));
+    $('#bInfo').textContent = `도면 ${B.list.length}개 중 찾은 것 ${rows.length}개`;
+    list.replaceChildren(tools, ...rows.map((m) => sheetRow(m, true)));
     if (!rows.length) list.append(el('p', { class: 'empty' }, '이름에 그 글자가 든 도면이 없어요.'));
     return;
   }
-  const out = [], folders = new Map();
-  for (const m of rows) {
-    if (!m.folder) { out.push(sheetRow(m, false)); continue; }
-    if (!folders.has(m.folder)) folders.set(m.folder, []);
-    folders.get(m.folder).push(m);
+  // the folder looked at may be gone (emptied, renamed): go up to one that is still there
+  while (B.path.length && !B.list.some((m) => joinPath(partsOf(m.folder).slice(0, B.path.length)) === joinPath(B.path))) B.path = B.path.slice(0, -1);
+  savePath();
+  const here = [], sub = new Map();
+  for (const m of B.list) {
+    const ps = partsOf(m.folder);
+    if (joinPath(ps.slice(0, B.path.length)) !== joinPath(B.path)) continue;
+    if (ps.length === B.path.length) { here.push(m); continue; }
+    const name = ps[B.path.length];
+    if (!sub.has(name)) sub.set(name, []);
+    sub.get(name).push(m);
   }
-  const fl = [...folders.entries()].flatMap(([name, items]) => folderRow(name, items));
-  list.replaceChildren(...fl, ...out);
+  const names = [...sub.keys()].sort((a, b) => a.localeCompare(b, 'ko', { numeric: true }));
+  const inHere = here.length + names.reduce((n, k) => n + sub.get(k).length, 0);
+  $('#bInfo').textContent = B.list.length ? (B.path.length ? `이 폴더 도면 ${inHere}개 · 전체 ${B.list.length}개 · ${fmtBytes(total)}` : `도면 ${B.list.length}개 · ${fmtBytes(total)}`) : '';
+  // where we are, and 선택 on the same line
+  const head = el('div', { class: 'b-head' }, crumbs(), B.sel ? null : el('button', { class: 'btn b-selbtn', onclick: () => { B.sel = new Set(); renderSheets(); } }, '선택'));
+  list.replaceChildren(...(B.list.length ? [head, tools] : []), ...names.map((k) => folderRow(k, sub.get(k))), ...here.map((m) => sheetRow(m, false)));
 }
 
-async function removeFolder(name, items) {
+// every folder there is (and the ones above them), for "옮길 곳"
+function allFolders() {
+  const set = new Set();
+  for (const m of B.list) { const ps = partsOf(m.folder); for (let i = 1; i <= ps.length; i++) set.add(joinPath(ps.slice(0, i))); }
+  return [...set].sort((a, b) => a.localeCompare(b, 'ko', { numeric: true }));
+}
+
+async function askFolder(title, from) {
+  const cur = joinPath(B.path);
+  const opts = [{ label: '새 폴더 만들기…', value: '\u0000new', desc: cur ? `지금 보는 폴더(${partsOf(cur).join(' › ')}) 안에` : '도면함 맨 위에' },
+    { label: '도면함 맨 위', value: '', current: from === '' }];
+  for (const f of allFolders()) opts.push({ label: partsOf(f).join(' › '), value: f, current: f === from });
+  const v = await choose(title, opts);
+  if (v === undefined || v === null) return null;
+  if (v !== '\u0000new') return v;
+  const name = await promptText('새 폴더 이름', '', { placeholder: '예: 5. 샵도면', ok: '만들기', multiline: false });
+  if (!name || !name.replace(/[\/›]/g, '').trim()) return null;
+  return joinPath([...B.path, name.replace(/[\/›]/g, ' ').trim()]);
+}
+
+async function moveSheets(ids) {
+  const first = B.list.find((m) => m.id === ids[0]);
+  const to = await askFolder(ids.length > 1 ? `${ids.length}개 옮길 곳` : '옮길 곳', first ? first.folder || '' : '');
+  if (to === null) return;
+  for (const id of ids) { const m = await db.get('sheets', id); if (m) await db.put('sheets', { ...m, folder: to || undefined }); }
+  toast(`${ids.length}개 옮겼어요 → ${to ? partsOf(to).join(' › ') : '도면함 맨 위'}`, 2200);
+  B.sel = null;
+  goTo(partsOf(to));
+}
+
+async function removeSheets(ids) {
+  if (!(await confirmBox('도면 지우기', `고른 도면 ${ids.length}개를 이 폰에서 지울까요? 컴퓨터에 있는 원본은 그대로예요.`, '지우기', true))) return;
+  for (const id of ids) { await db.del('sheetFiles', id); await db.del('sheets', id); }
+  toast(`${ids.length}개 지웠어요`);
+  B.sel = null;
+  renderSheets();
+}
+
+async function sheetMenu(m) {
+  const v = await choose(shortName(m.name), [{ label: '다른 폴더로 옮기기', value: 'move' }, { label: '지우기', value: 'del' }]);
+  if (v === 'move') moveSheets([m.id]);
+  else if (v === 'del') removeSheet(m);
+}
+
+async function folderMenu(path, items) {
+  const v = await choose(path[path.length - 1], [{ label: '폴더 이름 바꾸기', value: 'ren' }, { label: '폴더째 다른 곳으로 옮기기', value: 'move' }, { label: `폴더 지우기 (도면 ${items.length}개)`, value: 'del' }]);
+  if (v === 'ren') {
+    const name = await promptText('폴더 이름', path[path.length - 1], { ok: '바꾸기', multiline: false });
+    if (!name || !name.replace(/[\/›]/g, '').trim()) return;
+    await refolder(items, path, [...path.slice(0, -1), name.replace(/[\/›]/g, ' ').trim()]);
+  } else if (v === 'move') {
+    const to = await askFolder('폴더를 옮길 곳', joinPath(path.slice(0, -1)));
+    if (to === null) return;
+    if ((to + SEP).startsWith(joinPath(path) + SEP)) { toast('자기 안으로는 옮길 수 없어요'); return; }
+    await refolder(items, path, [...partsOf(to), path[path.length - 1]]);
+  } else if (v === 'del') removeFolder(path, items);
+}
+
+// everything under `from` goes under `to`, keeping its folders below that
+async function refolder(items, from, to) {
+  for (const it of items) {
+    const m = await db.get('sheets', it.id);
+    if (!m) continue;
+    const ps = partsOf(m.folder);
+    await db.put('sheets', { ...m, folder: joinPath([...to, ...ps.slice(from.length)]) });
+  }
+  toast('옮겼어요');
+  renderSheets();
+}
+
+async function removeFolder(path, items) {
+  const name = path.join(' › ');
   if (!(await confirmBox('폴더 지우기', `${name}\n안의 도면 ${items.length}개를 이 폰에서 지울까요? 컴퓨터에 있는 원본은 그대로예요.`, '모두 지우기', true))) return;
   for (const m of items) { await db.del('sheetFiles', m.id); await db.del('sheets', m.id); }
-  B.open.delete(name);
   toast(`${items.length}개 지웠어요`);
   renderSheets();
 }

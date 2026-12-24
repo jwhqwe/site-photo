@@ -384,8 +384,20 @@ h2 { font-size: 24px; font-weight: 800; letter-spacing: -0.02em; margin: 0; }
 .b-row .b-open small { font-size: 13px; color: var(--ink-2); font-weight: 600; }
 .b-row .icon-btn { font-size: 15px; }
 .b-folder .b-open b { font-size: 16px; }
-.b-folder.open { border-bottom-color: var(--line); }
-.b-in { padding-left: 14px; border-left: 3px solid var(--soft); margin: 0 0 6px 4px; }
+.b-head { display: flex; align-items: flex-start; gap: 8px; margin: 0 0 6px; }
+.b-crumbs { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+.b-crumbs .b-up { min-width: 44px; height: 40px; padding: 0; font-size: 22px; font-weight: 800; }
+.b-crumb { border: 0; background: none; padding: 8px 4px; font-size: 14px; font-weight: 700; color: var(--ink-2); text-align: left; }
+.b-crumb.cur { color: var(--ink); font-weight: 900; }
+.b-sep { color: var(--ink-2); font-weight: 700; }
+.b-tools { display: flex; justify-content: flex-end; }
+.b-tools:empty { display: none; }
+.b-selbtn { height: 40px; padding: 0 14px; flex: none; }
+.b-selbar { position: sticky; top: 0; z-index: 2; flex: 1; display: flex; align-items: center; gap: 6px; padding: 8px 0; background: var(--bg); border-bottom: 2px solid var(--ink); }
+.b-selbar span { flex: 1; font-size: 13px; font-weight: 800; }
+.b-selbar .btn { height: 38px; padding: 0 12px; }
+.b-pick { grid-template-columns: minmax(0, 1fr); }
+.b-pick.on { background: var(--soft); }
 .sv { background: #fff; z-index: 25; }
 .sv-top, .sv-bottom { display: flex; align-items: center; gap: 8px; padding: 8px 12px; background: #fff; }
 .sv-top { padding-top: calc(8px + var(--safe-t)); border-bottom: 2px solid var(--line); }
