@@ -12,7 +12,7 @@ import { renderSheets, bindSheets, sheetsState, openSheetAt } from './sheets.js'
 import { openDialog, confirmBox, alertBox, promptText, choose, offerFile, busy, pickFiles } from './ui.js';
 import { askAI, aiErrorText } from './ai.js';
 
-const APP_VERSION = '1.23.1';
+const APP_VERSION = '1.23.2';
 const APP_DATE = '2026-12-24';
 
 // Start screen: shows the running version (the one this code is) long enough to read, then fades out. A tap skips it.
@@ -1577,6 +1577,9 @@ function renderViewerInfo(it) {
     add('위치', it.pin ? (it.room ? it.room.name + (it.room.code && it.room.code !== it.room.name ? ` (${it.room.code})` : '') : '실 밖') : '아직 안 정했어요');
     if (it.pin) add('그리드', it.grid);
     add('부재', it.noMember ? (it.area ? '없음 · 범위로 표시' : '없음') : memberText(it) || (it.pin ? '안 고름' : ''));
+    // a member photographed then, gone from the drawing put in since (made an opening, taken out): said here only
+    const gone = (it.members || []).filter((m) => m.id === 'gone').map((m) => m.mark || m.type);
+    if (!it.noMember && gone.length) add('', `${gone.join(' · ')}: 새 도면에는 없는 부재예요 (찍을 때 기록은 그대로)`);
     if (!it.noMember) for (const m of it.members || []) { const t = memberSpec(it.floor, m); if (t) add('배근', `${m.mark} ${t}`); }
     if (it.fan) add('방향', `${bearingText(it.fan.dir)} · ${SRC[it.fan.src] || ''}`);
   }
@@ -3134,11 +3137,44 @@ function dataUriToBlob(uri) {
   const bytes = m[2] ? b64ToBytes(body) : new TextEncoder().encode(decodeURIComponent(body));
   return new Blob([bytes], { type: m[1] || 'application/octet-stream' });
 }
+// When a floor's new drawing sits differently on the page (another print, another origin), every photo's place on it
+// is moved by the same amount: the grid lines (X1, Y3 …) are in both drawings, so old → new is fitted from them.
+function fitAxis(A = {}, B = {}) {
+  const ks = Object.keys(A).filter((k) => typeof A[k] === 'number' && typeof B[k] === 'number');
+  if (ks.length < 2) return null;
+  const n = ks.length, mx = ks.reduce((t, k) => t + A[k], 0) / n, my = ks.reduce((t, k) => t + B[k], 0) / n;
+  let sxx = 0, sxy = 0;
+  for (const k of ks) { sxx += (A[k] - mx) ** 2; sxy += (A[k] - mx) * (B[k] - my); }
+  if (!sxx) return null;
+  const a = sxy / sxx;
+  return [a, my - a * mx];
+}
+async function gridShifts(recs) {
+  const T = {};
+  for (const nf of recs) {
+    const of = await db.get('floors', nf.key);
+    if (!of || !of.grid || !nf.grid) continue;
+    const fx = fitAxis(of.grid.x, nf.grid.x), fy = fitAxis(of.grid.y, nf.grid.y);
+    if (!fx || !fy) continue;
+    if (Math.abs(fx[0] - 1) < 1e-3 && Math.abs(fx[1]) < 0.3 && Math.abs(fy[0] - 1) < 1e-3 && Math.abs(fy[1]) < 0.3) continue; // same place
+    T[nf.key] = { fx, fy };
+  }
+  return T;
+}
+function moveItem(it, { fx, fy }) {
+  const P = (p) => (p ? [r2(fx[0] * p[0] + fx[1]), r2(fy[0] * p[1] + fy[1])] : p);
+  const out = { ...it, pin: P(it.pin), members: (it.members || []).map((r) => ({ ...r, at: P(r.at), ...(r.c ? { c: P(r.c) } : {}) })) };
+  if (it.area) { const a = P([it.area[0], it.area[1]]), b = P([it.area[2], it.area[3]]); out.area = [Math.min(a[0], b[0]), Math.min(a[1], b[1]), Math.max(a[0], b[0]), Math.max(a[1], b[1])]; }
+  if (it.fan && typeof it.fan.r === 'number') out.fan = { ...it.fan, r: r3(it.fan.r * Math.abs(fx[0])) };
+  return out;
+}
+
 // when drawings are replaced, photos keep pointing at the same members (matched by mark and place)
-function remapItems(recs) {
+function remapItems(recs, moved = new Map()) {
   const changed = [];
-  for (const it of S.items) {
-    if (!it.floor || !it.members || !it.members.some((r) => typeof r.id === 'number')) continue;
+  for (const it0 of S.items) {
+    const it = moved.get(it0.id) || it0;
+    if (!it.floor || !it.members || !it.members.some((r) => typeof r.id === 'number')) { if (it !== it0) changed.push(it); continue; }
     const nf = recs.find((f) => f.key === it.floor);
     if (!nf) continue;
     const byId = new Map(nf.members.map((m) => [m.id, m]));
@@ -3158,13 +3194,18 @@ function remapItems(recs) {
       ch = true;
       return best ? { ...r, id: best.id, mark: best.mark || r.mark, c: centroid(best.pts).map(r2) } : { ...r, id: 'gone' };
     });
-    if (ch) changed.push({ ...it, members });
+    if (ch || it !== it0) changed.push({ ...it, members });
   }
   return changed;
 }
 async function installDrawings(meta, recs, pdfBlob) {
   if (!recs.length) throw new Error('도면 층 정보가 없어요');
-  const changed = S.pkg ? remapItems(recs) : [];
+  const moved = new Map();
+  if (S.pkg) {
+    const T = await gridShifts(recs);
+    for (const it of S.items) if (it.floor && T[it.floor] && it.pin) moved.set(it.id, moveItem(it, T[it.floor]));
+  }
+  const changed = S.pkg ? remapItems(recs, moved) : [];
   const own = [];
   for (const r of recs) own.push({ ...r, imgBlob: await ownCopy(r.imgBlob, 'image/webp'), roomsBlob: r.roomsBlob ? await ownCopy(r.roomsBlob, 'image/png') : null });
   await db.clear('floors');
