@@ -43,8 +43,17 @@ async function store(name, mode = 'readonly') {
 }
 
 export async function get(name, key) { return done((await store(name)).get(key)); }
-export async function put(name, value) { return done((await store(name, 'readwrite')).put(value)); }
-export async function del(name, key) { return done((await store(name, 'readwrite')).delete(key)); }
+// a write counts only once its transaction is committed: a big file can still fail at that point (storage full),
+// and a write that only looked done must not be taken as saved
+function committed(s, req) {
+  const tx = s.transaction;
+  return new Promise((res, rej) => {
+    tx.oncomplete = () => res(req.result);
+    tx.onabort = () => rej(tx.error || req.error || new Error('저장하지 못했어요'));
+  });
+}
+export async function put(name, value) { const s = await store(name, 'readwrite'); return committed(s, s.put(value)); }
+export async function del(name, key) { const s = await store(name, 'readwrite'); return committed(s, s.delete(key)); }
 export async function all(name) { return done((await store(name)).getAll()); }
 export async function clear(name) { return done((await store(name, 'readwrite')).clear()); }
 export async function byIndex(name, index, value) { return done((await store(name)).index(index).getAll(value)); }

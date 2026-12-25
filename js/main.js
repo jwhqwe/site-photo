@@ -12,7 +12,7 @@ import { renderSheets, bindSheets, sheetsState, openSheetAt } from './sheets.js'
 import { openDialog, confirmBox, alertBox, promptText, choose, offerFile, busy, pickFiles } from './ui.js';
 import { askAI, aiErrorText } from './ai.js';
 
-const APP_VERSION = '1.23.0';
+const APP_VERSION = '1.23.1';
 const APP_DATE = '2026-12-24';
 
 // Start screen: shows the running version (the one this code is) long enough to read, then fades out. A tap skips it.
