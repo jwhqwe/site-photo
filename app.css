@@ -284,6 +284,8 @@ h2 { font-size: 24px; font-weight: 800; letter-spacing: -0.02em; margin: 0; }
 .plan-ov .pin-dot { fill: var(--blue); stroke: #fff; }
 .plan-ov .pin-open { fill: var(--danger); stroke: #fff; }
 .plan-ov .pin-edge { fill: none; stroke: var(--ink); }
+.plan-ov .m-slab { fill: rgba(245,196,0,.42); stroke: #b88a00; stroke-width: 1.4; vector-effect: non-scaling-stroke; }
+.plan-ov .m-slab.ghost { fill: rgba(245,196,0,.2); stroke-dasharray: 4 3; }
 .plan-ov .slab-mk { fill: rgba(245,196,0,.9); stroke: var(--ink); }
 .plan-ov .slab-mk.ghost { fill: rgba(245,196,0,.4); }
 .plan-ov .last-ring { fill: none; stroke: #ff7a00; }

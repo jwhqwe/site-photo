@@ -35,6 +35,7 @@ export function polyDist(p, pts) {
   for (let i = 0; i < pts.length; i++) d = Math.min(d, segDist(p, pts[i], pts[(i + 1) % pts.length]));
   return d;
 }
+function bboxOf(pts) { let a = Infinity, b = Infinity, c = -Infinity, d = -Infinity; for (const q of pts) { a = Math.min(a, q[0]); b = Math.min(b, q[1]); c = Math.max(c, q[0]); d = Math.max(d, q[1]); } return [a, b, c, d]; }
 export function centroid(pts) {
   let x = 0, y = 0;
   for (const q of pts) { x += q[0]; y += q[1]; }
@@ -342,7 +343,19 @@ export class PlanView {
       const score = d - (m.type === '기둥' ? 0.35 : 0);
       if (score < bestScore) { bestScore = score; best = m; }
     }
+    // on a slab panel, a tap a little off a beam means the slab
+    if (best && polyDist(p, best.pts) > Math.max(0.2, 6 * this.ptPerPx()) && this.slabAt(p)) return null;
     return best;
+  }
+  // the slab panel a point is in (panels are drawn from the structural plan; marks without one have no pts)
+  slabAt(p, fl = this.floor) {
+    for (const s of (fl && fl.slabs) || []) {
+      if (!s.pts) continue;
+      const b = s._bb || (Object.defineProperty(s, '_bb', { value: bboxOf(s.pts) }), s._bb);
+      if (p[0] < b[0] || p[0] > b[2] || p[1] < b[1] || p[1] > b[3]) continue;
+      if (inPoly(p, s.pts)) return s;
+    }
+    return null;
   }
   nearestSlab(p) {
     let best = null, bd = Infinity;

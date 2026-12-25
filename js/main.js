@@ -12,7 +12,7 @@ import { renderSheets, bindSheets, sheetsState, openSheetAt } from './sheets.js'
 import { openDialog, confirmBox, alertBox, promptText, choose, offerFile, busy, pickFiles } from './ui.js';
 import { askAI, aiErrorText } from './ai.js';
 
-const APP_VERSION = '1.24.0';
+const APP_VERSION = '1.25.0';
 const APP_DATE = '2026-12-24';
 
 // Start screen: shows the running version (the one this code is) long enough to read, then fades out. A tap skips it.
@@ -212,6 +212,8 @@ function pinMark(g, p, px, cls) {
   svg('circle', { cx: p[0], cy: p[1], r: 7 * px, class: cls, 'stroke-width': 2 * px }, g);
 }
 function slabMark(g, p, px, ghost) {
+  const sp = PV.slabAt(p);
+  if (sp) { svg('polygon', { points: ptsAttr(sp.pts), class: ghost ? 'm-slab ghost' : 'm-slab' }, g); return; }
   svg('rect', { x: p[0] - 4.5 * px, y: p[1] - 4.5 * px, width: 9 * px, height: 9 * px, class: ghost ? 'slab-mk ghost' : 'slab-mk', 'stroke-width': 1.5 * px }, g);
 }
 
@@ -1277,11 +1279,11 @@ function onSheetTap(p) {
       if (k >= 0) C.members.splice(k, 1);
       else C.members.push({ id: m.id, mark: m.mark || '', type: m.type, at: [r2(p[0]), r2(p[1])], c: centroid(m.pts).map(r2) });
     } else {
-      const tol = 16 * PV.ptPerPx();
-      const k = C.members.findIndex((r) => r.id === 'slab' && Math.hypot(r.at[0] - p[0], r.at[1] - p[1]) < tol);
+      const tol = 16 * PV.ptPerPx(), sp = PV.slabAt(p);
+      const k = C.members.findIndex((r) => r.id === 'slab' && (sp ? PV.slabAt(r.at) === sp : Math.hypot(r.at[0] - p[0], r.at[1] - p[1]) < tol));
       if (k >= 0) C.members.splice(k, 1);
       else {
-        const s = PV.nearestSlab(p);
+        const s = sp || PV.nearestSlab(p);
         C.members.push({ id: 'slab', mark: s ? s.mark : '', type: '슬래브', at: [r2(p[0]), r2(p[1])] });
       }
     }
@@ -2594,18 +2596,26 @@ function drawPlanStatic(g) {
   const fl = PV.floor;
   planPins = [];
   if (!fl) return;
-  const state = new Map();
+  const state = new Map(), slabs = new Map();
   for (const it of planItems()) {
     if (it.floor !== fl.key) continue;
     const open = !!(it.issue && it.issue.status === 'open');
     let any = false;
     for (const r of it.members || []) {
+      if (r.id === 'slab') {
+        const sp = PV.slabAt(r.at, fl);
+        if (!sp) continue;
+        any = true;
+        if (open) slabs.set(sp, 'open'); else if (!slabs.has(sp)) slabs.set(sp, 'photo');
+        continue;
+      }
       if (typeof r.id !== 'number') continue;
       any = true;
       if (open) state.set(r.id, 'open'); else if (!state.has(r.id)) state.set(r.id, 'photo');
     }
     if (!any) planPins.push({ p: it.pin, open });
   }
+  for (const want of ['photo', 'open']) for (const [sp, st] of slabs) if (st === want) svg('polygon', { points: ptsAttr(sp.pts), class: st === 'open' ? 'm-open' : 'm-photo' }, g);
   const byId = memMap(fl);
   for (const want of ['photo', 'open']) {
     for (const [id, st] of state) {
@@ -2619,6 +2629,7 @@ function drawPlanStatic(g) {
     const m = byId.get(sel.memberId);
     if (m) svg('polygon', { points: ptsAttr(m.pts), class: 'm-sel' }, g);
   }
+  if (sel && sel.floor === fl.key && sel.slab) svg('polygon', { points: ptsAttr(sel.slab.pts), class: 'm-sel' }, g);
 }
 function drawPlanDynamic(g, px) {
   const fl = PV.floor;
@@ -2657,10 +2668,23 @@ function onPlanTap(p) {
     const spec = memberSpec(fl.key, m);
     if (spec) title += `\n${spec}`;
   }
-  if (!list.length && !target) {
+  const sp = !target ? PV.slabAt(p) : null;
+  if (!list.length && !target && !sp) {
     const tol = 22 * PV.ptPerPx();
     list = located.filter((i) => Math.hypot(i.pin[0] - p[0], i.pin[1] - p[1]) < tol);
     if (list.length) { const room = PV.roomAt(p); title = `${room ? room.name : '이 자리'} · ${list.length}장`; S.planSel = { floor: fl.key, p }; }
+  }
+  if (sp) {
+    // a slab panel: its photos, and + 찍기 · + 앨범 onto the slab
+    const c = centroid(sp.pts).map(r2), room = PV.roomAt(c);
+    target = { floor: fl.key, mark: sp.mark || '슬래브', pin: c, members: [{ id: 'slab', mark: sp.mark || '', type: '슬래브', at: c }],
+      room: room ? { code: room.code || '', name: room.name || '', type: room.type || '' } : null, grid: PV.gridOf(c) };
+    // photos on this slab, and photos with no member whose pin stands on it
+    const onIt = (i) => (i.members || []).some((r) => r.id === 'slab' && PV.slabAt(r.at) === sp);
+    const loose = (i) => !(i.members || []).some((r) => typeof r.id === 'number' || r.id === 'slab') && PV.slabAt(i.pin) === sp;
+    list = located.filter((i) => onIt(i) || loose(i));
+    S.planSel = { floor: fl.key, slab: sp };
+    title = `${sp.mark ? sp.mark + ' ' : ''}슬래브${room ? ' · ' + room.name : ''} · ${list.length ? `${list.length}장` : '사진 없음'}`;
   }
   const sh = $('#pSheet');
   if (!list.length && !target) {
@@ -3187,11 +3211,18 @@ function moveItem(it, { fx, fy }) {
 // when drawings are replaced, photos keep pointing at the same members (matched by mark and place)
 function remapItems(recs, moved = new Map()) {
   const changed = [];
+  const roomKey = (r) => (r ? `${r.code || ''}|${r.name || ''}` : '');
   for (const it0 of S.items) {
-    const it = moved.get(it0.id) || it0;
+    let it = moved.get(it0.id) || it0;
+    const nf = it.floor ? recs.find((f) => f.key === it.floor) : null;
+    // the room under the photo, from the new drawing's room map
+    if (nf && it.pin) {
+      const room = PV.roomAt(it.area ? areaMid(it.area) : it.pin, nf);
+      const nr = room ? { code: room.code || '', name: room.name || '', type: room.type || '' } : null;
+      if (roomKey(nr) !== roomKey(it.room)) it = { ...it, room: nr };
+    }
     if (!it.floor || !it.members || !it.members.some((r) => typeof r.id === 'number')) { if (it !== it0) changed.push(it); continue; }
-    const nf = recs.find((f) => f.key === it.floor);
-    if (!nf) continue;
+    if (!nf) { if (it !== it0) changed.push(it); continue; }
     const byId = new Map(nf.members.map((m) => [m.id, m]));
     let ch = false;
     const members = it.members.map((r) => {

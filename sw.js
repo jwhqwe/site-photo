@@ -1,5 +1,5 @@
 // Offline shell. Only the app's own code is cached here; drawings and photos stay in IndexedDB.
-const VERSION = 'fieldphoto-f0cf65b725';
+const VERSION = 'fieldphoto-2732e03648';
 // the DWG reader (8MB) is kept in its own cache, fetched when first needed and not again on each app update
 const DWG_LIB = 'dwglib-0.9.10';
 const SHELL = [
