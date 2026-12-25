@@ -286,6 +286,8 @@ h2 { font-size: 24px; font-weight: 800; letter-spacing: -0.02em; margin: 0; }
 .plan-ov .pin-edge { fill: none; stroke: var(--ink); }
 .plan-ov .slab-mk { fill: rgba(245,196,0,.9); stroke: var(--ink); }
 .plan-ov .slab-mk.ghost { fill: rgba(245,196,0,.4); }
+.plan-ov .last-ring { fill: none; stroke: #ff7a00; }
+.plan-ov .last-tag { fill: #e06000; stroke: #fff; paint-order: stroke; font-weight: 900; }
 .plan-ov .tap-ring { fill: rgba(46,107,230,.08); stroke: var(--blue); }
 .plan-ov .tgt { fill: rgba(46,107,230,.15); stroke: var(--blue); }
 .plan-ov .cal-line { stroke: var(--blue); stroke-dasharray: 6 4; }
@@ -390,14 +392,19 @@ h2 { font-size: 24px; font-weight: 800; letter-spacing: -0.02em; margin: 0; }
 .b-crumb { border: 0; background: none; padding: 8px 4px; font-size: 14px; font-weight: 700; color: var(--ink-2); text-align: left; }
 .b-crumb.cur { color: var(--ink); font-weight: 900; }
 .b-sep { color: var(--ink-2); font-weight: 700; }
-.b-tools { display: flex; justify-content: flex-end; }
+.b-tools { display: flex; justify-content: flex-end; align-items: center; gap: 6px; margin: 0 0 4px; }
+.b-tools > .btn { height: 40px; padding: 0 12px; flex: none; }
+.b-sort { height: 40px; margin-right: auto; font-size: 16px; font-weight: 700; padding: 0 8px; }
+.b-head .b-sort { margin: 0; }
+.b-selbar .btn { flex: none; }
 .b-tools:empty { display: none; }
 .b-selbtn { height: 40px; padding: 0 14px; flex: none; }
 .b-selbar { position: sticky; top: 0; z-index: 2; flex: 1; display: flex; align-items: center; gap: 6px; padding: 8px 0; background: var(--bg); border-bottom: 2px solid var(--ink); }
 .b-selbar span { flex: 1; font-size: 13px; font-weight: 800; }
 .b-selbar .btn { height: 38px; padding: 0 12px; }
 .b-pick { grid-template-columns: minmax(0, 1fr); }
-.b-pick.on { background: var(--soft); }
+.b-pick.on, .b-pickf.on { background: var(--soft); }
+.b-pickf .b-in { font-size: 24px; font-weight: 800; }
 .sv { background: #fff; z-index: 25; }
 .sv-top, .sv-bottom { display: flex; align-items: center; gap: 8px; padding: 8px 12px; background: #fff; }
 .sv-top { padding-top: calc(8px + var(--safe-t)); border-bottom: 2px solid var(--line); }

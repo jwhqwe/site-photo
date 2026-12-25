@@ -12,7 +12,7 @@ import { renderSheets, bindSheets, sheetsState, openSheetAt } from './sheets.js'
 import { openDialog, confirmBox, alertBox, promptText, choose, offerFile, busy, pickFiles } from './ui.js';
 import { askAI, aiErrorText } from './ai.js';
 
-const APP_VERSION = '1.23.2';
+const APP_VERSION = '1.24.0';
 const APP_DATE = '2026-12-24';
 
 // Start screen: shows the running version (the one this code is) long enough to read, then fades out. A tap skips it.
@@ -2534,7 +2534,13 @@ function pfMatch(it) {
   }
   return true;
 }
-const planItems = () => vis().filter((i) => i.pin && i.floor && pfMatch(i));
+// the photo taken last always shows on the drawing, whatever is picked above, with its own mark
+function latestLocated() {
+  let best = null;
+  for (const i of S.items) if (!i.draft && i.pin && i.floor && (!best || i.ts > best.ts)) best = i;
+  return best;
+}
+const planItems = () => { const last = latestLocated(); return vis().filter((i) => i.pin && i.floor && (pfMatch(i) || i === last)); };
 function renderPlanFilter() {
   $('#pfWhen').value = PF.when;
   $('#pfKind').value = PF.kind;
@@ -2547,8 +2553,9 @@ function renderPlanFilter() {
   $('#pfFind').classList.toggle('on', !!PF.q.trim());
   $('#pfState').hidden = !pfOn();
   if (pfOn()) {
-    const all = planItems(), here = all.filter((i) => i.floor === S.planFloor).length;
-    $('#pfCount').textContent = `골라 보는 중 · 이 층 ${here}장 · 모든 층 ${all.length}장`;
+    const last = latestLocated(), extra = last && !pfMatch(last) ? last : null;
+    const all = planItems().filter((i) => i !== extra), here = all.filter((i) => i.floor === S.planFloor).length;
+    $('#pfCount').textContent = `골라 보는 중 · 이 층 ${here}장 · 모든 층 ${all.length}장${extra ? ' · 방금 찍은 1장은 늘 보여요' : ''}`;
   }
 }
 function planFilterChanged() {
@@ -2620,6 +2627,14 @@ function drawPlanDynamic(g, px) {
   for (const q of [...planPins].sort((a, b) => a.open - b.open)) { // open issues on top
     svg('circle', { cx: q.p[0], cy: q.p[1], r: 5 * px, class: 'pin-edge', 'stroke-width': 1 * px }, g);
     svg('circle', { cx: q.p[0], cy: q.p[1], r: 3.6 * px, class: q.open ? 'pin-open' : 'pin-dot', 'stroke-width': 1.6 * px }, g);
+  }
+  // 방금: a ring and a tag on the last photo, so where you just were is easy to find again
+  const last = latestLocated();
+  if (last && last.floor === fl.key) {
+    const [x, y] = last.pin;
+    svg('circle', { cx: x, cy: y, r: 11 * px, class: 'last-ring', 'stroke-width': 3 * px }, g);
+    const t = svg('text', { x: x + 14 * px, y: y - 10 * px, class: 'last-tag', 'font-size': 13 * px, 'stroke-width': 3.5 * px }, g);
+    t.textContent = `방금 ${timeOf(last.ts)}`;
   }
   const sel = S.planSel;
   if (sel && sel.floor === fl.key && sel.p) svg('circle', { cx: sel.p[0], cy: sel.p[1], r: 22 * px, class: 'tap-ring', 'stroke-width': 2 * px }, g);
