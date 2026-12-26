@@ -11,9 +11,9 @@ import { ledgerXlsx, ledgerPdf, ledgerSlots } from './ledger.js';
 import { renderSheets, bindSheets, sheetsState, openSheetAt } from './sheets.js';
 import { openDialog, confirmBox, alertBox, promptText, choose, offerFile, busy, pickFiles } from './ui.js';
 import { askAI, aiErrorText } from './ai.js';
-import { makeRoomEditor } from './roomedit.js';
+import { makeRoomEditor, applyRoomsFile } from './roomedit.js';
 
-const APP_VERSION = '1.26.0';
+const APP_VERSION = '1.26.1';
 const APP_DATE = '2026-12-24';
 
 // Start screen: shows the running version (the one this code is) long enough to read, then fades out. A tap skips it.
@@ -174,16 +174,22 @@ const PV = new PlanView(getPdfBlob);
 const planViews = {};
 let planCtx = null;
 // 실 고치기: when it closes, photos on that floor take their room from the new outlines
-const RE = makeRoomEditor({ PV, usePlan: (ctx) => usePlan(ctx), getFloor, onClose: async (key, changed) => {
+async function refitRooms(key) {
+  const fl = await getFloor(key), ch = [];
+  if (!fl) return 0;
+  for (const it of S.items) {
+    if (it.floor !== key || !it.pin) continue;
+    const room = PV.roomAt(it.area ? areaMid(it.area) : it.pin, fl);
+    const nr = room ? { code: room.code || '', name: room.name || '', type: room.type || '' } : null;
+    if ((nr ? nr.code + '|' + nr.name : '') !== (it.room ? (it.room.code || '') + '|' + (it.room.name || '') : '')) ch.push({ ...it, room: nr });
+  }
+  if (ch.length) await putRecords(ch);
+  return ch.length;
+}
+const RE = makeRoomEditor({ PV, usePlan: (ctx) => usePlan(ctx), getFloor, forgetFloors: () => S.floorCache.clear(), onClose: async (key, changed) => {
   if (changed) {
-    const fl = await getFloor(key), ch = [];
-    for (const it of S.items) {
-      if (it.floor !== key || !it.pin) continue;
-      const room = PV.roomAt(it.area ? areaMid(it.area) : it.pin, fl);
-      const nr = room ? { code: room.code || '', name: room.name || '', type: room.type || '' } : null;
-      if ((nr ? nr.code + '|' + nr.name : '') !== (it.room ? (it.room.code || '') + '|' + (it.room.name || '') : '')) ch.push({ ...it, room: nr });
-    }
-    if (ch.length) { await putRecords(ch); toast(`사진 ${ch.length}장의 실 이름을 새 경계에 맞췄어요`, 2400); }
+    const n = await refitRooms(key);
+    if (n) toast(`사진 ${n}장의 실 이름을 새 경계에 맞췄어요`, 2400);
   }
   if (S.tab === 'plan') renderPlanTab();
 } });
@@ -3296,6 +3302,17 @@ async function importPackage(file) {
   const b = busy('도면 파일 읽는 중…');
   try {
     const p = JSON.parse(await file.text());
+    if (p.format === 'fieldphoto-rooms') {
+      // a 실 경계 file from 실 고치기 on another device (a computer): only the room outlines change
+      if (!S.pkg) throw new Error('도면 파일을 먼저 넣어 주세요.');
+      const n = await applyRoomsFile(p);
+      S.floorCache.clear();
+      for (const g of p.floors) await refitRooms(g.key);
+      b.done();
+      if (S.tab === 'plan') renderPlanTab();
+      toast(`${n}개 층의 실 경계를 가져왔어요`, 2400);
+      return true;
+    }
     if (p.format !== 'fieldphoto-drawings' || !Array.isArray(p.floors) || !p.floors.length) throw new Error('이 앱의 도면 파일이 아니에요.');
     b.set('도면 정리 중…');
     const recs = p.floors.map((f) => {

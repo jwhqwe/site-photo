@@ -2,13 +2,14 @@
 // 꼭짓점 끌기(이웃 실과 붙은 꼭짓점은 같이 움직임), 변을 눌러 꼭짓점 넣기, 새로 그리기, 실 이름 바꾸기, 되돌리기.
 // 고친 것은 이 폰의 층 기록에 바로 저장되고, 도면 파일을 새로 넣어도 그대로 남는다.
 import { el, toast, yymmdd, today, fileSafe, shareOrDownload } from './util.js';
-import { choose, promptText, confirmBox } from './ui.js';
+import { choose, promptText, confirmBox, pickFiles } from './ui.js';
 import { svg, ptsAttr, pieceAt, forgetPiece, inPiece } from './plan.js';
 import * as db from './db.js';
 
+const WIDE = () => window.matchMedia('(min-width: 700px)').matches;
 const SNAP_V = 11, SNAP_E = 8, SNAP_G = 6, GRAB = 16, GLUE = 0.35; // screen px, except GLUE (pt)
 
-export function makeRoomEditor({ PV, usePlan, getFloor, onClose }) {
+export function makeRoomEditor({ PV, usePlan, getFloor, onClose, forgetFloors }) {
   let E = null, root = null;
 
   const clone = (x) => JSON.parse(JSON.stringify(x));
@@ -27,6 +28,17 @@ export function makeRoomEditor({ PV, usePlan, getFloor, onClose }) {
       el('div', { id: 'reHost', class: 'plan-host' }),
       el('div', { id: 'reBar', class: 're-bar' }));
     document.body.append(root);
+    // on a computer: Ctrl+Z 되돌리기, Delete 꼭짓점 빼기, Esc 고르기 풀기·그리기 취소, Enter 그리기 완료
+    document.addEventListener('keydown', (e) => {
+      if (!E || root.hidden || document.querySelector('#dialog:not([hidden])')) return;
+      if (/^(INPUT|TEXTAREA|SELECT)$/.test((e.target && e.target.tagName) || '')) return;
+      const k = e.key;
+      if ((e.ctrlKey || e.metaKey) && (k === 'z' || k === 'Z')) { e.preventDefault(); undo(); }
+      else if ((k === 'Delete' || k === 'Backspace') && E.mode === 'edit' && E.sel >= 0 && E.vsel !== -1) { e.preventDefault(); dropVertex(); }
+      else if ((k === 'Delete' || k === 'Backspace') && E.mode === 'draw' && E.draft.length) { e.preventDefault(); E.draft.pop(); PV.redrawDynamic(); render(); }
+      else if (k === 'Escape') { e.preventDefault(); if (E.mode === 'draw') { E.mode = 'edit'; E.draft = []; } else { E.sel = -1; E.vsel = -1; } PV.redrawDynamic(); render(); }
+      else if (k === 'Enter' && E.mode === 'draw' && E.draft.length >= 3) { e.preventDefault(); finishDraw(); }
+    });
   }
 
   // ------------------------------------------------------------ open / close / save
@@ -80,7 +92,8 @@ export function makeRoomEditor({ PV, usePlan, getFloor, onClose }) {
     if (!E || !E.undo.length) return;
     const s = JSON.parse(E.undo.pop());
     E.fl.rooms = s.rooms; E.fl.roomPolys = s.polys;
-    E.sel = -1; E.vsel = -1;
+    if (E.sel >= E.fl.roomPolys.length) E.sel = -1;   // keep the room picked, so the next fix is one click away
+    E.vsel = -1;
     commit();
   }
 
@@ -191,20 +204,23 @@ export function makeRoomEditor({ PV, usePlan, getFloor, onClose }) {
   }
 
   // ------------------------------------------------------------ drawing on the plan
-  function drawStatic(g) {
-    // room names, at a size that reads once zoomed in
+  function drawStatic() {}
+  // room names at a fixed screen size (redrawn with the zoom, so they stay sharp); only where the room is big enough on screen
+  function drawNames(g, px) {
     E.fl.roomPolys.forEach((pc) => {
       const r = pc.rings[0];
-      if (area(r) < 3) return;
-      let x = 0, y = 0;
+      let a = 0, x = 0, y = 0;
+      for (let i = 0, j = r.length - 1; i < r.length; j = i++) a += (r[j][0] + r[i][0]) * (r[j][1] - r[i][1]);
+      if (Math.abs(a / 2) / (px * px) < 2500) return;
       for (const q of r) { x += q[0]; y += q[1]; }
       let c = [x / r.length, y / r.length];
       if (!inPiece(c, pc)) c = r[0];
-      const t = svg('text', { x: c[0], y: c[1], class: 're-name', 'font-size': 2.2, 'stroke-width': 0.6 }, g);
+      const t = svg('text', { x: c[0], y: c[1], class: 're-name', 'font-size': 13 * px, 'stroke-width': 3 * px }, g);
       t.textContent = E.fl.rooms[pc.r] ? E.fl.rooms[pc.r].name : '?';
     });
   }
   function drawDynamic(g, px) {
+    drawNames(g, px);
     if (E.mode === 'draw') {
       if (E.draft.length) {
         svg('polyline', { points: ptsAttr(E.draft), class: 're-draft' }, g);
@@ -237,7 +253,7 @@ export function makeRoomEditor({ PV, usePlan, getFloor, onClose }) {
       return;
     }
     if (E.sel < 0) {
-      hint.textContent = '고칠 실을 누르세요. 두 손가락으로 움직이고 키워요.';
+      hint.textContent = WIDE() ? '고칠 실을 클릭하세요. 휠로 확대, 빈 곳을 끌면 이동. Ctrl+Z 되돌리기 · Delete 꼭짓점 빼기 · Esc 풀기' : '고칠 실을 누르세요. 두 손가락으로 움직이고 키워요.';
       bar.replaceChildren(B('새로 그리기', startDraw));
       return;
     }
@@ -316,7 +332,8 @@ export function makeRoomEditor({ PV, usePlan, getFloor, onClose }) {
 
   async function more() {
     const v = await choose('실 고치기', [
-      { label: '고친 실 경계 내보내기 (파일)', value: 'export', desc: '저한테 보내면 다음 도면 파일에도 넣을게요' },
+      { label: '고친 실 경계 내보내기 (파일)', value: 'export', desc: '컴퓨터에서 고친 것을 폰으로, 또는 저한테 보낼 때' },
+      { label: '실 경계 파일 가져오기', value: 'import', desc: '다른 기기에서 내보낸 실경계_….json' },
       { label: '이 층을 처음 상태로', value: 'reset', desc: '도면 파일에 들어 있던 실 경계로 돌아가요' }]);
     if (v === 'export') {
       await flush();
@@ -325,6 +342,19 @@ export function makeRoomEditor({ PV, usePlan, getFloor, onClose }) {
       if (!floors.length) { toast('아직 고친 층이 없어요'); return; }
       const blob = new Blob([JSON.stringify({ format: 'fieldphoto-rooms', version: 1, floors })], { type: 'application/json' });
       await shareOrDownload(blob, fileSafe(`실경계_${yymmdd(today())}.json`));
+    } else if (v === 'import') {
+      const files = await pickFiles({ accept: '.json,application/json' });
+      if (!files || !files.length) return;
+      await flush();
+      try {
+        const n = await applyRoomsFile(JSON.parse(await files[0].text()));
+        // the open floor may have changed under us: reload it
+        const key = E.key; E = null;
+        if (forgetFloors) forgetFloors();
+        await open(key);
+        E.changed = true;   // so 끝 also re-fits the photos' room names
+        toast(`${n}개 층의 실 경계를 가져왔어요`, 2400);
+      } catch (e) { toast(e.message || String(e), 3000); }
     } else if (v === 'reset') {
       if (!E.fl.roomPolysOrig) { toast('고친 적이 없어요'); return; }
       if (!(await confirmBox('처음 상태로', `${E.fl.label}의 실 경계를 도면 파일에 있던 대로 돌릴까요?`, '돌리기', true))) return;
@@ -345,4 +375,19 @@ export function makeRoomEditor({ PV, usePlan, getFloor, onClose }) {
     },
     isOpen: () => !!E,
   };
+}
+
+// 실경계_….json (made by 내보내기 on another device) into this phone's floors; returns how many floors took it
+export async function applyRoomsFile(obj) {
+  if (!obj || obj.format !== 'fieldphoto-rooms' || !Array.isArray(obj.floors)) throw new Error('실 경계 파일이 아니에요');
+  let n = 0;
+  for (const g of obj.floors) {
+    const f = await db.get('floors', g.key);
+    if (!f || !Array.isArray(g.roomPolys) || !Array.isArray(g.rooms)) continue;
+    await db.put('floors', { ...f, rooms: g.rooms, roomPolys: g.roomPolys, roomEdited: g.edited || Date.now(),
+      roomPolysOrig: f.roomPolysOrig || f.roomPolys || null, roomsOrig: f.roomsOrig || f.rooms });
+    n++;
+  }
+  if (!n) throw new Error('이 폰의 도면과 맞는 층이 없어요');
+  return n;
 }
