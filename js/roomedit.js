@@ -52,6 +52,8 @@ export function makeRoomEditor({ PV, usePlan, getFloor, onClose, forgetFloors })
     $t('#reTitle').textContent = `${fl.label} 실 고치기`;
     await usePlan({ name: 'roomedit', host: $t('#reHost'), floor: key, rooms: true, save: false,
       onTap, onPress, onDragStart, onDrag, onDragEnd, drawStatic, drawDynamic });
+    const gone = cleanAll();
+    if (gone) { E.changed = true; E.fl.roomEdited = E.fl.roomEdited || Date.now(); E.fl.roomPolys = E.fl.roomPolys.slice(); await db.put('floors', E.fl); toast(`겹쳐 있던 꼭짓점 ${gone}개를 정리했어요`, 2600); }
     PV.drawRooms();
     PV.showRooms(true);
     render();
@@ -99,6 +101,39 @@ export function makeRoomEditor({ PV, usePlan, getFloor, onClose, forgetFloors })
 
   // ------------------------------------------------------------ geometry helpers
   const near = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
+  // corners stacked on the same spot, and out-and-back spikes, are not corners: drop them
+  function cleanRing(r) {
+    let a = r.slice(), changed = true;
+    while (changed && a.length >= 3) {
+      changed = false;
+      for (let i = 0; i < a.length && a.length >= 3; i++) {
+        const n = a.length, p = a[(i - 1 + n) % n], q = a[i], nx = a[(i + 1) % n];
+        if (near(q, nx) < 0.02) { a.splice(i, 1); changed = true; i--; continue; }
+        if (near(p, nx) < 0.02) { a.splice(i, 1); changed = true; i--; continue; }   // a spike: its tip goes, the twin goes on the next pass
+      }
+    }
+    return a.length >= 3 ? a : null;
+  }
+  // returns how many corners went; pieces left with no outline are removed
+  function cleanAll() {
+    let gone = 0;
+    const P = [];
+    for (const pc of E.fl.roomPolys) {
+      const rings = [];
+      pc.rings.forEach((r, k) => { const c = cleanRing(r); gone += r.length - (c ? c.length : 0); if (c) rings.push(c); else if (k === 0) rings.length = 0; });
+      if (rings.length && cleanRing(pc.rings[0])) P.push(rings.length === pc.rings.length && rings.every((r, k) => r.length === pc.rings[k].length) ? pc : { ...pc, rings });
+    }
+    if (gone) E.fl.roomPolys = P;
+    return gone;
+  }
+  function cleanPiece(i) {
+    const pc = E.fl.roomPolys[i];
+    if (!pc) return;
+    const rings = pc.rings.map(cleanRing);
+    if (!rings[0]) { E.fl.roomPolys.splice(i, 1); if (E.sel === i) { E.sel = -1; E.vsel = -1; } return; }
+    E.fl.roomPolys[i] = { ...pc, rings: rings.filter(Boolean) };
+    forgetPiece(pc);
+  }
   function proj(p, a, b) {
     const dx = b[0] - a[0], dy = b[1] - a[1], L = dx * dx + dy * dy;
     let t = L ? ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / L : 0;
@@ -183,8 +218,13 @@ export function makeRoomEditor({ PV, usePlan, getFloor, onClose, forgetFloors })
     snapshot();
     const pc = E.fl.roomPolys[E.sel], q0 = pc.rings[E.grab.ri][E.grab.vi];
     // corners of neighbouring rooms sitting on this one move with it, so shared walls stay shared
-    const glued = [];
-    E.fl.roomPolys.forEach((o, i) => o.rings.forEach((r, ri) => r.forEach((q, vi) => { if (near(q, q0) <= GLUE) glued.push([i, ri, vi]); })));
+    const glued = [[E.sel, E.grab.ri, E.grab.vi]];
+    E.fl.roomPolys.forEach((o, i) => o.rings.forEach((r, ri) => {
+      if (i === E.sel && ri === E.grab.ri) return;
+      let best = -1, bd = GLUE;
+      r.forEach((q, vi) => { const d = near(q, q0); if (d <= bd) { bd = d; best = vi; } });
+      if (best >= 0) glued.push([i, ri, best]);   // one corner per outline, or corners of one outline would stack up
+    }));
     E.grab.glued = glued;
     E.grab.skip = new Set(glued.map((g) => g.join(':')));
     E.vsel = [E.grab.ri, E.grab.vi];
@@ -199,8 +239,12 @@ export function makeRoomEditor({ PV, usePlan, getFloor, onClose, forgetFloors })
   }
   function onDragEnd() {
     if (!E.grab) return;
+    const touched = [...new Set((E.grab.glued || []).map((g) => g[0]))].sort((a, b) => b - a);
+    const n0 = E.fl.roomPolys.length;
+    for (const i of touched) cleanPiece(i);
     E.grab = null;
-    commit(false);
+    if (E.sel >= 0 && E.vsel !== -1) { const r = E.fl.roomPolys[E.sel] && E.fl.roomPolys[E.sel].rings[E.vsel[0]]; if (!r || E.vsel[1] >= r.length) E.vsel = -1; }
+    commit(E.fl.roomPolys.length !== n0 || true);
   }
 
   // ------------------------------------------------------------ drawing on the plan

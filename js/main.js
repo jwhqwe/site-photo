@@ -13,7 +13,7 @@ import { openDialog, confirmBox, alertBox, promptText, choose, offerFile, busy, 
 import { askAI, aiErrorText } from './ai.js';
 import { makeRoomEditor, applyRoomsFile } from './roomedit.js';
 
-const APP_VERSION = '1.26.1';
+const APP_VERSION = '1.26.2';
 const APP_DATE = '2026-12-24';
 
 // Start screen: shows the running version (the one this code is) long enough to read, then fades out. A tap skips it.
