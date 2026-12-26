@@ -11,8 +11,9 @@ import { ledgerXlsx, ledgerPdf, ledgerSlots } from './ledger.js';
 import { renderSheets, bindSheets, sheetsState, openSheetAt } from './sheets.js';
 import { openDialog, confirmBox, alertBox, promptText, choose, offerFile, busy, pickFiles } from './ui.js';
 import { askAI, aiErrorText } from './ai.js';
+import { makeRoomEditor } from './roomedit.js';
 
-const APP_VERSION = '1.25.0';
+const APP_VERSION = '1.26.0';
 const APP_DATE = '2026-12-24';
 
 // Start screen: shows the running version (the one this code is) long enough to read, then fades out. A tap skips it.
@@ -172,6 +173,20 @@ const memberOf = (fl, ref) => (fl && typeof ref.id === 'number' ? memMap(fl).get
 const PV = new PlanView(getPdfBlob);
 const planViews = {};
 let planCtx = null;
+// 실 고치기: when it closes, photos on that floor take their room from the new outlines
+const RE = makeRoomEditor({ PV, usePlan: (ctx) => usePlan(ctx), getFloor, onClose: async (key, changed) => {
+  if (changed) {
+    const fl = await getFloor(key), ch = [];
+    for (const it of S.items) {
+      if (it.floor !== key || !it.pin) continue;
+      const room = PV.roomAt(it.area ? areaMid(it.area) : it.pin, fl);
+      const nr = room ? { code: room.code || '', name: room.name || '', type: room.type || '' } : null;
+      if ((nr ? nr.code + '|' + nr.name : '') !== (it.room ? (it.room.code || '') + '|' + (it.room.name || '') : '')) ch.push({ ...it, room: nr });
+    }
+    if (ch.length) { await putRecords(ch); toast(`사진 ${ch.length}장의 실 이름을 새 경계에 맞췄어요`, 2400); }
+  }
+  if (S.tab === 'plan') renderPlanTab();
+} });
 
 // Puts the shared drawing view into a screen, with that screen's tap handler and overlay.
 async function usePlan(ctx) {
@@ -3246,6 +3261,16 @@ function remapItems(recs, moved = new Map()) {
 }
 async function installDrawings(meta, recs, pdfBlob) {
   if (!recs.length) throw new Error('도면 층 정보가 없어요');
+  // room outlines fixed by hand on this phone stay, unless the new file already carries them (roomBaked)
+  let kept = 0;
+  for (const o of await db.all('floors')) {
+    if (!o.roomEdited || !o.roomPolys) continue;
+    const r = recs.find((x) => x.key === o.key);
+    if (!r || (r.roomBaked && r.roomBaked >= o.roomEdited)) continue;
+    Object.assign(r, { roomPolys: o.roomPolys, rooms: o.rooms, roomEdited: o.roomEdited, roomPolysOrig: r.roomPolys || null, roomsOrig: r.rooms });
+    kept++;
+  }
+  if (kept) setTimeout(() => toast(`직접 고친 실 경계(${kept}개 층)는 그대로 뒀어요`, 2600), 600);
   const moved = new Map();
   if (S.pkg) {
     const T = await gridShifts(recs);
@@ -3650,6 +3675,7 @@ function bindUI() {
   $('#pfFind').oninput = (e) => { PF.q = e.target.value; planFilterChanged(); };
   $('#pfFind').onkeydown = (e) => { if (e.key === 'Enter') e.target.blur(); };
   $('#pfClear').onclick = () => { Object.assign(PF, { when: 'all', day: '', kind: 'all', q: '' }); planFilterChanged(); };
+  $('#pRoomEdit').onclick = () => { if (S.planFloor) { $('#pSheet').hidden = true; RE.open(S.planFloor); } };
   $('#pRooms').onchange = (e) => { S.settings.showRooms = e.target.checked; saveSettings(); if (planCtx && planCtx.name === 'tab') PV.showRooms(e.target.checked); };
   // issues
   $$('#iFilter button').forEach((b) => { b.onclick = () => { S.issueFilter = b.dataset.f; renderIssues(); }; });

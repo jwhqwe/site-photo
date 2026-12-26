@@ -99,6 +99,8 @@ h2 { font-size: 24px; font-weight: 800; letter-spacing: -0.02em; margin: 0; }
 .plan-hi { position: absolute; left: 0; top: 0; display: none; pointer-events: none; filter: grayscale(1); }
 .plan-msg { position: absolute; left: 16px; right: 16px; top: 38%; transform: translateY(-50%); background: #fff; color: var(--ink); border-top: 2px solid var(--ink); padding: 12px 14px; font-size: 14px; line-height: 1.5; text-align: left; white-space: pre-line; word-break: keep-all; pointer-events: none; box-shadow: 0 2px 10px rgba(0,0,0,.12); }
 .plan-ov { position: absolute; left: 0; top: 0; overflow: visible; pointer-events: none; }
+.plan-roomsv { position: absolute; left: 0; top: 0; pointer-events: none; opacity: .5; }
+.plan-roomsv .room-pc { stroke: #333; stroke-width: 1; vector-effect: non-scaling-stroke; stroke-opacity: .7; }
 .plan-zoom { position: absolute; right: 12px; top: 12px; display: flex; flex-direction: column; gap: 8px; z-index: 2; }
 .plan-zoom button { width: 44px; height: 44px; border: 0; border-radius: 8px; background: var(--chip); box-shadow: var(--key); color: var(--ink); font-size: 19px; font-weight: 700; }
 #scr-plan .bar { border-bottom: 0; padding-bottom: 6px; }
@@ -420,3 +422,19 @@ h2 { font-size: 24px; font-weight: 800; letter-spacing: -0.02em; margin: 0; }
 .sv-hi[hidden] { display: none; }
 .sv-msg { position: absolute; inset: 0; display: grid; place-items: center; text-align: center; padding: 24px; font-size: 15px; font-weight: 700; color: var(--ink-2); white-space: pre-line; }
 .sv-msg[hidden] { display: none; }
+
+/* 실 고치기 */
+.re-screen { z-index: 25; background: var(--panel); }
+.re-top { display: flex; align-items: center; gap: 6px; padding: calc(6px + var(--safe-t)) 10px 6px; border-bottom: 2px solid var(--line); }
+.re-top b { font-size: 16px; }
+.re-top .spacer { flex: 1; }
+.re-bar { display: flex; gap: 6px; flex-wrap: wrap; padding: 8px 10px calc(8px + var(--safe-b, 0px)); border-top: 2px solid var(--line); }
+.re-bar .btn { flex: 1 1 auto; min-height: 44px; }
+.re-screen .plan-roomsv { opacity: .55; }
+.plan-ov .re-name { fill: #111; stroke: #fff; paint-order: stroke; font-weight: 800; text-anchor: middle; dominant-baseline: middle; }
+.plan-ov .re-sel { fill: rgba(0,122,255,.18); stroke: #007aff; stroke-width: 2.5; vector-effect: non-scaling-stroke; }
+.plan-ov .re-v { fill: #fff; stroke: #007aff; stroke-width: 2; vector-effect: non-scaling-stroke; }
+.plan-ov .re-v.on { fill: #007aff; }
+.plan-ov .re-draft { fill: none; stroke: #e0245e; stroke-width: 2.5; vector-effect: non-scaling-stroke; }
+.plan-ov .re-draft.close { stroke-dasharray: 5 4; }
+.lg-btn { margin-left: auto; }

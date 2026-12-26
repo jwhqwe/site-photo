@@ -1,10 +1,10 @@
 // Offline shell. Only the app's own code is cached here; drawings and photos stay in IndexedDB.
-const VERSION = 'fieldphoto-2732e03648';
+const VERSION = 'fieldphoto-9d3c050aca';
 // the DWG reader (8MB) is kept in its own cache, fetched when first needed and not again on each app update
 const DWG_LIB = 'dwglib-0.9.10';
 const SHELL = [
   './', 'index.html', 'app.css', 'manifest.webmanifest',
-  'js/main.js', 'js/ui.js', 'js/util.js', 'js/db.js', 'js/plan.js', 'js/camera.js', 'js/scan.js', 'js/sheets.js', 'js/dwg.js', 'js/dwg-worker.js', 'js/ledger.js', 'js/cp949.js', 'js/ai.js',
+  'js/main.js', 'js/ui.js', 'js/util.js', 'js/db.js', 'js/plan.js', 'js/camera.js', 'js/scan.js', 'js/sheets.js', 'js/dwg.js', 'js/dwg-worker.js', 'js/ledger.js', 'js/cp949.js', 'js/ai.js', 'js/roomedit.js',
   'fonts/Pretendard-Medium.subset.woff2', 'fonts/Pretendard-Bold.subset.woff2', 'fonts/Pretendard-ExtraBold.subset.woff2',
   'vendor/pdf.min.js', 'vendor/pdf.worker.min.js',
   'icons/icon-192.png', 'icons/icon-512.png', 'icons/apple-touch-icon.png',

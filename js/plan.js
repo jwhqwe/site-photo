@@ -36,6 +36,57 @@ export function polyDist(p, pts) {
   return d;
 }
 function bboxOf(pts) { let a = Infinity, b = Infinity, c = -Infinity, d = -Infinity; for (const q of pts) { a = Math.min(a, q[0]); b = Math.min(b, q[1]); c = Math.max(c, q[0]); d = Math.max(d, q[1]); } return [a, b, c, d]; }
+// ---- rooms as outlines: [{ r: room index, rings: [outer, hole, ...] }], later pieces lie on top
+const pieceBox = new WeakMap();
+function boxOf(pc) {
+  let b = pieceBox.get(pc);
+  if (!b) {
+    b = [Infinity, Infinity, -Infinity, -Infinity];
+    for (const q of pc.rings[0]) { b[0] = Math.min(b[0], q[0]); b[1] = Math.min(b[1], q[1]); b[2] = Math.max(b[2], q[0]); b[3] = Math.max(b[3], q[1]); }
+    pieceBox.set(pc, b);
+  }
+  return b;
+}
+export function forgetPiece(pc) { pieceBox.delete(pc); }
+export function inPiece(p, pc) {
+  const b = boxOf(pc);
+  if (p[0] < b[0] || p[0] > b[2] || p[1] < b[1] || p[1] > b[3]) return false;
+  let c = false;
+  for (const r of pc.rings) if (inPoly(p, r)) c = !c;
+  return c;
+}
+export function pieceAt(fl, p) {
+  const P = fl.roomPolys;
+  for (let i = P.length - 1; i >= 0; i--) if (inPiece(p, P[i])) return i;
+  return -1;
+}
+export const pieceD = (pc) => pc.rings.map((r) => 'M' + r.map((q) => q[0].toFixed(2) + ' ' + q[1].toFixed(2)).join('L') + 'Z').join('');
+// neighbouring rooms get different colours (greedy over rooms whose outlines touch)
+const ROOM_COLS = ['#f4b183', '#9dc3e6', '#a9d18e', '#ffd966', '#c9a0dc', '#f8a5c2', '#8fd3c8', '#d9b38c', '#b4b4f0', '#e2ef9b'];
+const colCache = new WeakMap();
+export function roomColors(fl) {
+  let c = colCache.get(fl.roomPolys);
+  if (c) return c;
+  const n = fl.rooms.length, box = Array.from({ length: n }, () => null);
+  for (const pc of fl.roomPolys) {
+    const b = boxOf(pc), o = box[pc.r];
+    box[pc.r] = o ? [Math.min(o[0], b[0]), Math.min(o[1], b[1]), Math.max(o[2], b[2]), Math.max(o[3], b[3])] : b.slice();
+  }
+  const near = (a, b) => a && b && a[0] <= b[2] + 1 && b[0] <= a[2] + 1 && a[1] <= b[3] + 1 && b[1] <= a[3] + 1;
+  const order = [...Array(n).keys()].sort((a, b) => (box[b] ? (box[b][2] - box[b][0]) * (box[b][3] - box[b][1]) : 0) - (box[a] ? (box[a][2] - box[a][0]) * (box[a][3] - box[a][1]) : 0));
+  c = new Array(n);
+  const idx = new Array(n).fill(-1);
+  for (const i of order) {
+    const used = new Set();
+    for (let j = 0; j < n; j++) if (idx[j] >= 0 && near(box[i], box[j])) used.add(idx[j]);
+    let k = 0;
+    while (used.has(k) && k < ROOM_COLS.length - 1) k++;
+    idx[i] = k; c[i] = ROOM_COLS[k];
+  }
+  colCache.set(fl.roomPolys, c);
+  return c;
+}
+
 export function centroid(pts) {
   let x = 0, y = 0;
   for (const q of pts) { x += q[0]; y += q[1]; }
@@ -60,10 +111,13 @@ export class PlanView {
     this.hiA = el('canvas', { class: 'plan-hi' });
     this.hiB = el('canvas', { class: 'plan-hi' });
     this.roomsImg = el('img', { class: 'plan-rooms', alt: '', draggable: 'false', hidden: true });
+    this.roomsSvg = svg('svg', { class: 'plan-roomsv' });
+    this.roomsSvg.style.display = 'none';
+    this.roomsOn = false;
     this.ov = svg('svg', { class: 'plan-ov' });
     this.gStatic = svg('g', {}, this.ov);
     this.gDyn = svg('g', {}, this.ov);
-    this.world.append(this.img, this.hiA, this.hiB, this.roomsImg, this.ov);
+    this.world.append(this.img, this.hiA, this.hiB, this.roomsImg, this.roomsSvg, this.ov);
     const zoom = el('div', { class: 'plan-zoom' },
       el('button', { 'aria-label': '확대', onclick: () => this.zoomCenter(1.6) }, '+'),
       el('button', { 'aria-label': '축소', onclick: () => this.zoomCenter(1 / 1.6) }, '−'),
@@ -111,6 +165,8 @@ export class PlanView {
     this.roomsImg.style.width = W + 'px'; this.roomsImg.style.height = H + 'px';
     this.ov.setAttribute('width', W); this.ov.setAttribute('height', H);
     this.ov.setAttribute('viewBox', `${floor.plan[0]} ${floor.plan[1]} ${W / floor.k} ${H / floor.k}`);
+    for (const a of ['width', 'height', 'viewBox']) this.roomsSvg.setAttribute(a, this.ov.getAttribute(a));
+    this.drawRooms();
     if (this.imgUrl) URL.revokeObjectURL(this.imgUrl);
     if (this.roomsUrl) URL.revokeObjectURL(this.roomsUrl);
     this.imgUrl = URL.createObjectURL(floor.imgBlob);
@@ -125,7 +181,28 @@ export class PlanView {
     this.refresh();
   }
 
-  showRooms(on) { this.roomsImg.hidden = !on || !this.roomsUrl; }
+  showRooms(on) {
+    this.roomsOn = !!on;
+    const polys = !!(this.floor && this.floor.roomPolys);
+    this.roomsImg.hidden = !on || polys || !this.roomsUrl;
+    this.roomsSvg.style.display = on && polys ? '' : 'none';
+  }
+  // rooms drawn as outlines (when the drawing file has them): sharp at any zoom, and the room editor redraws them
+  drawRooms() {
+    const fl = this.floor, g = this.roomsSvg;
+    g.replaceChildren();
+    this.roomPaths = [];
+    if (!fl || !fl.roomPolys) return;
+    const col = roomColors(fl);
+    fl.roomPolys.forEach((pc, i) => {
+      this.roomPaths[i] = svg('path', { d: pieceD(pc), fill: col[pc.r] || '#ccc', 'fill-rule': 'evenodd', class: 'room-pc' }, g);
+    });
+    this.showRooms(this.roomsOn);
+  }
+  updateRoomPiece(i) {
+    const fl = this.floor, pc = fl && fl.roomPolys && fl.roomPolys[i], el_ = this.roomPaths && this.roomPaths[i];
+    if (pc && el_) el_.setAttribute('d', pieceD(pc));
+  }
 
   // ------------------------------------------------------------ view
   get P0X() { return this.floor.plan[0]; }
@@ -364,6 +441,7 @@ export class PlanView {
   }
   // room under a point; works for any floor record, cached rows only for the shown floor
   roomAt(p, fl = this.floor) {
+    if (fl && fl.roomPolys) { const i = pieceAt(fl, p); return i < 0 ? null : fl.rooms[fl.roomPolys[i].r] || null; }
     const RM = fl && fl.roomMap;
     if (!RM || !RM.rows || !RM.rows.length) return null;
     const x = Math.round((p[0] - fl.plan[0]) * RM.scale), y = Math.round((p[1] - fl.plan[1]) * RM.scale);
